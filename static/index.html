@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vaani · Speech translator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23173f35'/%3E%3Cpath d='M8 12v8M13 8v16M19 11v10M24 14v4' stroke='%23fff' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wght@500;700&family=Noto+Sans:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&family=Noto+Sans+Telugu:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Vaani</h1>
+      <p>Speak in one language, hear it in another.</p>
+    </div>
+    <p id="server-status" class="status" role="status" data-state="loading">Starting…</p>
+  </header>
+
+  <main>
+    <div class="modes" role="tablist" aria-label="How to translate">
+      <button role="tab" id="tab-solo" aria-selected="true" aria-controls="workspace">Speak</button>
+      <button role="tab" id="tab-text" aria-selected="false" aria-controls="workspace" tabindex="-1">Type</button>
+      <button role="tab" id="tab-room" aria-selected="false" aria-controls="workspace" tabindex="-1">Two-person talk</button>
+    </div>
+
+    <div class="languages">
+      <label>
+        <span id="source-label">I will speak</span>
+        <select id="source"></select>
+      </label>
+      <button id="swap" type="button" class="icon-button" aria-label="Swap languages" title="Swap languages">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>
+      </button>
+      <label>
+        <span id="target-label">Translate into</span>
+        <select id="target"></select>
+      </label>
+    </div>
+
+    <section class="room-bar" id="room-bar" hidden aria-label="Conversation room">
+      <label>Room code
+        <input id="room-code" maxlength="12" autocomplete="off" spellcheck="false">
+      </label>
+      <button id="room-join" type="button" class="button">Join room</button>
+      <button id="room-leave" type="button" class="button quiet" hidden>Leave</button>
+      <p id="room-status">Share the same code with the other person, then both join.</p>
+    </section>
+
+    <div id="workspace" class="workspace" role="tabpanel">
+      <section class="pane input-pane">
+        <div id="speech-input">
+          <div class="pane-head">
+            <h2>Read this aloud</h2>
+            <button id="next-passage" type="button" class="link">Another passage</button>
+          </div>
+          <p id="passage" class="passage"></p>
+          <p class="hint">Or say anything you like. Pause for a second and that part is translated.</p>
+
+          <div class="mic-row">
+            <button id="mic" type="button" class="mic" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+              <span id="mic-label">Start speaking</span>
+            </button>
+            <canvas id="meter" width="220" height="40" aria-hidden="true"></canvas>
+          </div>
+          <label class="check"><input type="checkbox" id="play-original"> <span id="original-label">Also play my original voice (use headphones)</span></label>
+        </div>
+
+        <form id="text-input" hidden>
+          <div class="pane-head">
+            <h2><label for="text">Text to translate</label></h2>
+            <button id="use-passage" type="button" class="link">Insert a sample</button>
+          </div>
+          <textarea id="text" maxlength="2000" rows="8" placeholder="Type or paste text here"></textarea>
+          <div class="form-foot">
+            <span id="count">0 / 2000</span>
+            <button id="translate" type="submit" class="button">Translate</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="pane output-pane" aria-labelledby="output-title">
+        <div class="pane-head">
+          <h2 id="output-title">Translation</h2>
+        </div>
+        <p id="notice" class="notice" role="alert" hidden></p>
+        <p id="progress" class="progress" role="status" hidden></p>
+        <ol id="results" class="results" aria-live="polite"></ol>
+        <p id="empty" class="empty">Your transcript and the translated audio will appear here.</p>
+      </section>
+    </div>
+
+    <audio id="translated-audio" autoplay></audio>
+    <audio id="original-audio" autoplay muted></audio>
+
+    <section class="history" aria-labelledby="history-title">
+      <div class="pane-head">
+        <h2 id="history-title">History</h2>
+        <span>
+          <span id="confirm-clear" hidden>Delete all saved translations?
+            <button id="clear-yes" type="button" class="link danger">Delete</button>
+            <button id="clear-no" type="button" class="link">Keep</button>
+          </span>
+          <button id="clear" type="button" class="link" hidden>Clear history</button>
+        </span>
+      </div>
+      <p id="history-note" class="hint">Text is saved. Your recordings are not.</p>
+      <ul id="history"></ul>
+    </section>
+  </main>
+
+  <footer>Speech and text are sent to Groq, Google (voice) and MyMemory (backup translation) to be processed.</footer>
+
+  <script src="/static/passages.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

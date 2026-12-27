@@ -1,0 +1,8 @@
+.venv/
+.env
+history.db
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/last_model_report.json
+.claude/

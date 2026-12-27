@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+aiortc
+av
+numpy
+httpx
+gTTS
+psycopg[binary]
+python-dotenv

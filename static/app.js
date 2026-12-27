@@ -1,0 +1,587 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const translatedAudio = $("translated-audio");
+const originalAudio = $("original-audio");
+
+let languages = {};
+let iceServers = [];
+let mode = "solo"; // solo | text | room
+let passageIndex = 0;
+let link = null; // the live WebRTC connection
+let talking = false;
+let joined = false;
+let ready = false;
+let pendingJobs = 0;
+
+let storedId = null;
+try { storedId = localStorage.getItem("vaani-client"); } catch { /* storage blocked */ }
+const clientId = storedId || (crypto.randomUUID ? crypto.randomUUID() : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+try { localStorage.setItem("vaani-client", clientId); } catch { /* history lasts for this visit only */ }
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showNotice(message, isError = false) {
+  $("notice").hidden = !message;
+  $("notice").textContent = message || "";
+  $("notice").classList.toggle("error", isError);
+}
+
+function showProgress(message) {
+  $("progress").hidden = !message;
+  $("progress").textContent = message || "";
+}
+
+async function api(path, options) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error("Cannot reach the server. Check that it is still running.");
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof body.detail === "string" ? body.detail : "The request was not accepted.");
+  }
+  return body;
+}
+
+// ---------- setup ----------
+
+async function checkStatus() {
+  const badge = $("server-status");
+  try {
+    const status = await api("/api/status");
+    if (!Object.keys(languages).length) fillLanguages(status.languages);
+    ready = status.ready;
+    iceServers = status.ice_servers || [];
+    if (status.error) {
+      badge.dataset.state = "error";
+      badge.textContent = status.error;
+    } else if (status.ready) {
+      badge.dataset.state = "ready";
+      badge.textContent = status.database === "neon" ? "Ready · saving to Neon" : "Ready · saving on this computer";
+    } else {
+      badge.dataset.state = "loading";
+      badge.textContent = "Starting…";
+    }
+  } catch (error) {
+    ready = false;
+    badge.dataset.state = "error";
+    badge.textContent = error.message;
+  }
+  updateControls();
+  setTimeout(checkStatus, ready ? 15000 : 2000);
+}
+
+function fillLanguages(list) {
+  languages = list;
+  for (const select of [$("source"), $("target")]) {
+    for (const [code, lang] of Object.entries(list)) {
+      const label = code === "en" ? lang.name : `${lang.name} · ${lang.native}`;
+      select.add(new Option(label, code));
+    }
+  }
+  $("source").value = "en";
+  $("target").value = "te";
+  showPassage();
+  loadHistory();
+}
+
+function updateControls() {
+  $("mic").disabled = !ready || (mode === "room" && !joined);
+  $("translate").disabled = !ready || !$("text").value.trim() || $("translate").dataset.busy === "1";
+  $("room-join").disabled = !ready;
+}
+
+function showPassage() {
+  const list = window.PASSAGES[$("source").value] || [];
+  $("passage").textContent = list[passageIndex % list.length] || "";
+  $("passage").lang = $("source").value;
+}
+
+function setMode(next) {
+  if (next === mode) return;
+  disconnect();
+  mode = next;
+  for (const name of ["solo", "text", "room"]) {
+    const tab = $(`tab-${name}`);
+    tab.setAttribute("aria-selected", String(name === mode));
+    tab.tabIndex = name === mode ? 0 : -1;
+  }
+  $("speech-input").hidden = mode === "text";
+  $("text-input").hidden = mode !== "text";
+  $("room-bar").hidden = mode !== "room";
+  $("source-label").textContent = mode === "room" ? "I speak" : mode === "text" ? "Written in" : "I will speak";
+  $("target-label").textContent = mode === "room" ? "I want to hear" : "Translate into";
+  $("original-label").textContent = mode === "room"
+    ? "Play the other person's original voice"
+    : "Also play my original voice (use headphones)";
+  $("play-original").checked = mode === "room";
+  originalAudio.muted = !$("play-original").checked;
+  if (mode === "room") $("target").value = $("source").value;
+  else if ($("target").value === $("source").value) $("target").value = otherThan($("source").value);
+  $("results").replaceChildren();
+  $("empty").hidden = false;
+  showNotice("");
+  showProgress("");
+  updateControls();
+}
+
+const otherThan = (code) => Object.keys(languages).find((c) => c !== code);
+
+// ---------- results ----------
+
+function resultItem(id) {
+  let item = document.querySelector(`li[data-id="${CSS.escape(id)}"]`);
+  if (!item) {
+    item = el("li");
+    item.dataset.id = id;
+    item.append(el("p", "who"), el("p", "heard"), el("p", "translated"));
+    $("results").prepend(item);
+    $("empty").hidden = true;
+  }
+  return item;
+}
+
+function renderResult(event) {
+  const item = resultItem(event.id);
+  const [who, heard, translated] = item.children;
+  if (mode === "room") who.textContent = event.mine ? "You said" : "They said";
+  if (event.source) heard.lang = event.source;
+  if (event.text) heard.textContent = event.text;
+  if (event.translation) {
+    translated.textContent = event.translation;
+    translated.lang = event.target;
+  }
+  if (event.type !== "result") return item;
+
+  const bits = [`${languages[event.source].name} to ${languages[event.target].name}`];
+  if (event.confidence !== null) bits.push(`recognition confidence ${Math.round(event.confidence * 100)}%`);
+  const t = event.timings;
+  const stages = [["Recognise", t.asr_ms], ["Translate", t.mt_ms], ["Voice", t.tts_ms]].filter(([, ms]) => ms !== undefined);
+  const bar = el("div", "stages");
+  bar.setAttribute("aria-hidden", "true");
+  const sum = stages.reduce((total, [, ms]) => total + ms, 0) || 1;
+  if (t.asr_ms === undefined) bar.append(el("i")); // keep stage colours aligned for typed text
+  for (const [, ms] of stages) {
+    const part = el("i");
+    part.style.width = `${(ms / sum) * 100}%`;
+    bar.append(part);
+  }
+  item.append(
+    el("p", "meta", bits.join(" · ")),
+    bar,
+    el("p", "meta", `${stages.map(([name, ms]) => `${name} ${(ms / 1000).toFixed(2)} s`).join(" · ")} · Total ${(t.total_ms / 1000).toFixed(2)} s`),
+  );
+  if (event.audio) {
+    const player = el("audio");
+    player.controls = true;
+    player.src = `data:audio/mpeg;base64,${event.audio}`;
+    player.setAttribute("aria-label", "Replay translated audio");
+    item.append(player);
+    // Live speech already plays through the translated WebRTC track.
+    if (mode === "text") player.play().catch(() => {});
+  }
+  if (event.warning) item.append(el("p", "notice", event.warning));
+  return item;
+}
+
+function jobFinished() {
+  pendingJobs = Math.max(0, pendingJobs - 1);
+  if (!pendingJobs) showProgress(talking ? "Listening…" : "");
+}
+
+function handleEvent(event) {
+  switch (event.type) {
+    case "processing":
+      pendingJobs += 1;
+      showNotice("");
+      showProgress("Recognising speech…");
+      break;
+    case "transcript":
+      renderResult(event);
+      showProgress("Translating…");
+      break;
+    case "translation":
+      renderResult(event);
+      showProgress("Creating the voice…");
+      break;
+    case "result":
+      renderResult(event);
+      jobFinished();
+      loadHistory();
+      break;
+    case "clarify":
+      showNotice(`${event.message} (Heard with ${Math.round(event.confidence * 100)}% confidence: “${event.heard}”)`);
+      jobFinished();
+      break;
+    case "no_speech":
+      showNotice("No words were heard. Check your microphone and try again.");
+      jobFinished();
+      break;
+    case "idle":
+      if (!pendingJobs) {
+        showProgress("");
+        showNotice("That was too short or too quiet to translate. Speak a full sentence close to the microphone.");
+      }
+      break;
+    case "peer":
+      $("room-status").textContent = event.connected
+        ? `Connected. The other person speaks ${languages[event.speaks].name}.`
+        : "Waiting for the other person to join with this code.";
+      break;
+    case "notice":
+      showProgress("");
+      showNotice(event.message);
+      break;
+    case "error":
+      showNotice(event.message, true);
+      if (event.fatal) disconnect();
+      else jobFinished();
+      break;
+  }
+}
+
+// ---------- WebRTC ----------
+
+async function connect() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("This browser cannot use the microphone here. Open the app at http://localhost:8000.");
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (error) {
+    throw new Error(error.name === "NotFoundError"
+      ? "No microphone was found. Plug one in and try again."
+      : "Microphone access was blocked. Allow it in the address bar, then try again.");
+  }
+
+  const [mic] = stream.getAudioTracks();
+  const pc = new RTCPeerConnection({ iceServers });
+  const current = { pc, stream, mic, ws: null, meter: null };
+  link = current;
+  try {
+    mic.enabled = false;
+    const first = pc.addTransceiver(mic, { direction: "sendrecv", streams: [stream] });
+    const second = pc.addTransceiver("audio", { direction: "recvonly" });
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === "complete") return resolve();
+      const done = () => pc.iceGatheringState === "complete" && resolve();
+      pc.addEventListener("icegatheringstatechange", done);
+      setTimeout(resolve, 3000);
+    });
+
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+    current.ws = ws;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("The server did not answer. Try again.")), 20000);
+      const fail = (message) => { clearTimeout(timer); reject(new Error(message)); };
+      ws.onopen = () => ws.send(JSON.stringify({
+        type: "offer",
+        sdp: pc.localDescription.sdp,
+        mode: mode === "room" ? "room" : "solo",
+        room: $("room-code").value.trim(),
+        speak: $("source").value,
+        hear: $("target").value,
+        client_id: clientId,
+      }));
+      ws.onerror = () => fail("Cannot reach the server.");
+      ws.onclose = () => {
+        fail("The connection was closed.");
+        if (link === current) {
+          disconnect();
+          showNotice("The connection to the server was lost. Start again.", true);
+        }
+      };
+      ws.onmessage = async (message) => {
+        const data = JSON.parse(message.data);
+        if (data.type === "answer") {
+          try {
+            await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+            clearTimeout(timer);
+            resolve();
+          } catch {
+            fail("Could not set up audio.");
+          }
+        } else if (data.type === "error" && data.fatal) {
+          fail(data.message);
+        } else {
+          handleEvent(data);
+        }
+      };
+    });
+
+    // Track 0 is the untouched original voice, track 1 the translated voice.
+    originalAudio.srcObject = new MediaStream([first.receiver.track]);
+    translatedAudio.srcObject = new MediaStream([second.receiver.track]);
+    originalAudio.play().catch(() => {});
+    translatedAudio.play().catch(() => {});
+    startMeter(current);
+    return current;
+  } catch (error) {
+    disconnect();
+    throw error;
+  }
+}
+
+function disconnect() {
+  const current = link;
+  link = null;
+  setTalking(false);
+  joined = false;
+  pendingJobs = 0;
+  $("room-join").hidden = false;
+  $("room-leave").hidden = true;
+  $("room-code").disabled = false;
+  if (mode === "room") $("room-status").textContent = "Share the same code with the other person, then both join.";
+  showProgress("");
+  if (current) {
+    cancelAnimationFrame(current.meter);
+    current.audioContext?.close();
+    current.ws?.close();
+    current.pc.close();
+    current.stream.getTracks().forEach((track) => track.stop());
+    translatedAudio.srcObject = originalAudio.srcObject = null;
+  }
+  updateControls();
+}
+
+function startMeter(current) {
+  const context = new AudioContext();
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 512;
+  context.createMediaStreamSource(current.stream).connect(analyser);
+  current.audioContext = context;
+  const canvas = $("meter");
+  const paint = canvas.getContext("2d");
+  const samples = new Float32Array(analyser.fftSize);
+  const levels = new Array(44).fill(0);
+  const draw = () => {
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
+    levels.push(Math.min(1, rms * 8));
+    levels.shift();
+    paint.clearRect(0, 0, canvas.width, canvas.height);
+    paint.fillStyle = talking ? "#b3401f" : "#aab8b0";
+    levels.forEach((level, i) => {
+      const height = 3 + level * (canvas.height - 3);
+      paint.fillRect(i * 5, (canvas.height - height) / 2, 3, height);
+    });
+    current.meter = requestAnimationFrame(draw);
+  };
+  draw();
+}
+
+function setTalking(on) {
+  talking = on;
+  $("mic").setAttribute("aria-pressed", String(on));
+  $("mic-label").textContent = on ? "Stop speaking" : "Start speaking";
+}
+
+async function toggleMic() {
+  const button = $("mic");
+  showNotice("");
+  if (talking) {
+    const current = link;
+    setTalking(false);
+    button.disabled = true;
+    showProgress("Finishing…");
+    await new Promise((resolve) => setTimeout(resolve, 400)); // let the last words arrive
+    if (link === current && current) {
+      current.mic.enabled = false;
+      current.ws.send(JSON.stringify({ type: "capture", on: false }));
+    }
+    updateControls();
+    return;
+  }
+  button.disabled = true;
+  try {
+    if (!link) {
+      showProgress("Connecting…");
+      await connect();
+    }
+    link.mic.enabled = true;
+    link.ws.send(JSON.stringify({ type: "capture", on: true }));
+    setTalking(true);
+    showProgress("Listening…");
+  } catch (error) {
+    showProgress("");
+    showNotice(error.message, true);
+  }
+  updateControls();
+}
+
+// ---------- history ----------
+
+async function loadHistory() {
+  let rows;
+  try {
+    rows = await api(`/api/history?client_id=${encodeURIComponent(clientId)}`);
+  } catch (error) {
+    $("history-note").textContent = error.message;
+    return;
+  }
+  $("history-note").textContent = rows.length
+    ? "Rate each translation from 1 (poor) to 5 (excellent). Text is saved; your recordings are not."
+    : "Nothing saved yet. Text is saved; your recordings are not.";
+  $("clear").hidden = !rows.length || !$("confirm-clear").hidden;
+  $("history").replaceChildren(...rows.map(historyRow));
+}
+
+function historyRow(row) {
+  const item = el("li");
+  const when = new Date(row.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const info = el("p", "meta", `${languages[row.source_lang].name} to ${languages[row.target_lang].name}`);
+  info.append(el("br"), when);
+  const text = el("div");
+  const source = el("p", "heard", row.source_text);
+  source.lang = row.source_lang;
+  const target = el("p", "", row.translated_text);
+  target.lang = row.target_lang;
+  text.append(source, target);
+  const rating = el("div", "rating");
+  rating.setAttribute("role", "group");
+  rating.setAttribute("aria-label", "Rate this translation");
+  for (let score = 1; score <= 5; score++) {
+    const button = el("button", "", String(score));
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(row.rating === score));
+    button.setAttribute("aria-label", `${score} out of 5`);
+    button.onclick = async () => {
+      try {
+        await api(`/api/history/${row.id}/rating`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: clientId, rating: score }),
+        });
+        [...rating.children].forEach((b, i) => b.setAttribute("aria-pressed", String(i + 1 === score)));
+      } catch (error) {
+        $("history-note").textContent = error.message;
+      }
+    };
+    rating.append(button);
+  }
+  item.append(info, text, rating);
+  return item;
+}
+
+function askClear(asking) {
+  $("confirm-clear").hidden = !asking;
+  $("clear").hidden = asking;
+}
+
+// ---------- events ----------
+
+$("mic").onclick = toggleMic;
+$("play-original").onchange = (e) => { originalAudio.muted = !e.target.checked; };
+$("next-passage").onclick = () => { passageIndex += 1; showPassage(); };
+$("use-passage").onclick = () => {
+  const list = window.PASSAGES[$("source").value];
+  $("text").value = list[passageIndex++ % list.length];
+  $("text").dispatchEvent(new Event("input"));
+};
+$("text").oninput = () => {
+  $("count").textContent = `${$("text").value.length} / 2000`;
+  updateControls();
+};
+
+$("text-input").onsubmit = async (e) => {
+  e.preventDefault();
+  const button = $("translate");
+  if (button.disabled) return;
+  button.dataset.busy = "1";
+  updateControls();
+  showNotice("");
+  showProgress("Translating…");
+  try {
+    const result = await api("/api/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: $("text").value,
+        source: $("source").value,
+        target: $("target").value,
+        client_id: clientId,
+      }),
+    });
+    if (mode === "text") renderResult(result);
+    loadHistory();
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+  delete button.dataset.busy;
+  showProgress("");
+  updateControls();
+};
+
+$("source").onchange = () => {
+  if (mode !== "room" && $("source").value === $("target").value) $("target").value = otherThan($("source").value);
+  disconnect();
+  passageIndex = 0;
+  showPassage();
+};
+$("target").onchange = () => {
+  if (mode !== "room" && $("source").value === $("target").value) $("source").value = otherThan($("target").value);
+  disconnect();
+  showPassage();
+};
+$("swap").onclick = () => {
+  const from = $("source").value;
+  $("source").value = $("target").value;
+  $("target").value = from;
+  disconnect();
+  showPassage();
+};
+
+const tabs = ["solo", "text", "room"];
+tabs.forEach((name, index) => {
+  $(`tab-${name}`).onclick = () => setMode(name);
+  $(`tab-${name}`).onkeydown = (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const next = tabs[(index + step + tabs.length) % tabs.length];
+    setMode(next);
+    $(`tab-${next}`).focus();
+  };
+});
+
+$("room-code").value = Math.random().toString(36).slice(2, 8).toUpperCase();
+$("room-join").onclick = async () => {
+  showNotice("");
+  $("room-join").disabled = true;
+  try {
+    await connect();
+    joined = true;
+    $("room-join").hidden = true;
+    $("room-leave").hidden = false;
+    $("room-code").disabled = true;
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+  updateControls();
+};
+$("room-leave").onclick = disconnect;
+
+$("clear").onclick = () => askClear(true);
+$("clear-no").onclick = () => askClear(false);
+$("clear-yes").onclick = async () => {
+  try {
+    await api(`/api/history?client_id=${encodeURIComponent(clientId)}`, { method: "DELETE" });
+  } catch (error) {
+    $("history-note").textContent = error.message;
+  }
+  $("confirm-clear").hidden = true;
+  loadHistory();
+};
+
+checkStatus();
