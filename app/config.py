@@ -52,6 +52,23 @@ TURN_PASSWORD = os.getenv("TURN_PASSWORD", "").strip()
 RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "20"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
+# Sign-in codes are emailed by Neon Auth. Without it, only a developer machine can sign in.
+NEON_AUTH_URL = os.getenv("NEON_AUTH_URL", "").strip().rstrip("/")
+ON_HOST = bool(os.getenv("RENDER"))
+DEV_LOGIN = not NEON_AUTH_URL and not ON_HOST
+SESSION_DAYS = 30
+# Render's free plan has no UDP, so without a TURN relay WebRTC cannot connect there.
+USE_WEBRTC = bool(TURN_URL) or not ON_HOST
+RING_SECONDS = 45
+
+# Microsoft's neural voices through the open-source edge-tts library (male and female).
+VOICES = {
+    "en": {"female": "en-IN-NeerjaNeural", "male": "en-IN-PrabhatNeural"},
+    "hi": {"female": "hi-IN-SwaraNeural", "male": "hi-IN-MadhurNeural"},
+    "te": {"female": "te-IN-ShrutiNeural", "male": "te-IN-MohanNeural"},
+    "ta": {"female": "ta-IN-PallaviNeural", "male": "ta-IN-ValluvarNeural"},
+}
+
 # Spoken to the speaker when confidence is below the threshold.
 CLARIFY = {
     "en": "Sorry, I did not catch that clearly. Please say it again.",

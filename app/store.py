@@ -1,10 +1,12 @@
-"""Translation history: Neon Postgres when DATABASE_URL is set, else a local SQLite file.
+"""Accounts, call log and translation history: Neon Postgres when DATABASE_URL is set, else a local SQLite file.
 
 Only text is stored. Recorded audio is never written anywhere.
 """
 import logging
+import secrets
 import sqlite3
 import threading
+import time
 
 from . import config
 
@@ -34,6 +36,19 @@ CREATE TABLE IF NOT EXISTS translations (
 )
 """
 
+ACCOUNT_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+        language TEXT NOT NULL DEFAULT 'en', voice TEXT NOT NULL DEFAULT 'auto')""",
+    """CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS calls (
+        id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL,
+        started_at BIGINT NOT NULL, status TEXT NOT NULL, seconds INTEGER NOT NULL DEFAULT 0)""",
+    "CREATE INDEX IF NOT EXISTS calls_caller ON calls (caller, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS calls_callee ON calls (callee, started_at DESC)",
+)
+
 
 class Store:
     def __init__(self, url: str = config.DATABASE_URL, sqlite_path=None) -> None:
@@ -59,6 +74,59 @@ class Store:
         self._execute(
             "CREATE INDEX IF NOT EXISTS translations_client ON translations (client_id, id DESC)"
         )
+        for statement in ACCOUNT_SCHEMA:
+            self._execute(statement)
+
+    # ---------- accounts ----------
+
+    def user_by_email(self, email: str) -> dict:
+        """Find the account for a verified email, creating it with a new 8-digit ID."""
+        for _ in range(5):
+            rows = self._execute("SELECT id, email, name, language, voice FROM users WHERE email = ?", (email,))
+            if rows:
+                return rows[0]
+            user_id = str(secrets.randbelow(90_000_000) + 10_000_000)
+            self._execute("INSERT INTO users (id, email) VALUES (?, ?) ON CONFLICT DO NOTHING", (user_id, email))
+        raise RuntimeError("Could not create the account")
+
+    def user(self, user_id: str) -> dict | None:
+        rows = self._execute("SELECT id, email, name, language, voice FROM users WHERE id = ?", (user_id,))
+        return rows[0] if rows else None
+
+    def update_user(self, user_id: str, name: str, language: str, voice: str) -> None:
+        self._execute("UPDATE users SET name = ?, language = ?, voice = ? WHERE id = ?",
+                      (name, language, voice, user_id))
+
+    def add_session(self, token_hash: str, user_id: str, expires_at: int) -> None:
+        self._execute("DELETE FROM sessions WHERE expires_at < ?", (int(time.time()),))
+        self._execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                      (token_hash, user_id, expires_at))
+
+    def session_user(self, token_hash: str) -> dict | None:
+        rows = self._execute(
+            "SELECT u.id, u.email, u.name, u.language, u.voice FROM sessions s "
+            "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+            (token_hash, int(time.time())))
+        return rows[0] if rows else None
+
+    def end_session(self, token_hash: str) -> None:
+        self._execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    # ---------- call log ----------
+
+    def add_call(self, call_id: str, caller: str, callee: str, started_at: int,
+                 status: str, seconds: int) -> None:
+        self._execute(
+            "INSERT INTO calls (id, caller, callee, started_at, status, seconds) VALUES (?, ?, ?, ?, ?, ?)",
+            (call_id, caller, callee, started_at, status, seconds))
+
+    def calls(self, user_id: str, limit: int = 30) -> list[dict]:
+        return self._execute(
+            "SELECT c.started_at, c.status, c.seconds, c.caller = ? AS outgoing, "
+            "u.id AS peer_id, u.name AS peer_name, u.language AS peer_language "
+            "FROM calls c JOIN users u ON u.id = CASE WHEN c.caller = ? THEN c.callee ELSE c.caller END "
+            "WHERE c.caller = ? OR c.callee = ? ORDER BY c.started_at DESC LIMIT ?",
+            (user_id, user_id, user_id, user_id, limit))
 
     def _execute(self, sql: str, params: tuple = ()) -> list[dict]:
         if self.backend == "neon":

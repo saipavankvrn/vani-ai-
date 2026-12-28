@@ -27,6 +27,7 @@ class Job:
     mode: str = "speech"
     client_id: str = ""
     voice_id: str = ""                          # whose voice to use, if not client_id
+    gender: str = "female"                      # the speaker's, so the translation matches
     utterance_id: str = ""
     play: Callable[[bytes], None] | None = None          # translated WebRTC track
     clarify: Callable[[bytes, dict], Awaitable[None]] | None = None  # back to the speaker
@@ -165,8 +166,9 @@ class Pipeline:
     async def _tts_stage(self, job: Job) -> None:
         start = time.perf_counter()
         audio, warning, spoken_as = b"", job.warning, "standard"
+        same = job.mode == "call" and job.source == job.target  # the listener hears the real voice
         saved = voice.get(job.voice_id or job.client_id) if job.target in voice.SAMPLES else None
-        if saved:
+        if saved and not same:
             try:
                 audio = await self._run("tts", voice.clone, job.translation, *saved)
                 spoken_as = "own"
@@ -174,9 +176,16 @@ class Pipeline:
                 log.warning("Voice cloning failed: %s", exc)
                 warning = (f"{warning} Your own voice is not available right now (free daily limit "
                            "or busy service), so this is the standard voice.").strip()
-        if not audio:
+        if not audio and not same:
+            try:
+                audio = await self._run("tts", models.neural_speech, job.translation, job.target, job.gender)
+            except Exception:
+                log.warning("edge-tts failed; using gTTS", exc_info=True)
+        if not audio and not same:
             try:
                 audio = await self._run("tts", models.synthesize, job.translation, job.target)
+                if job.gender == "male":  # gTTS has female voices only
+                    warning = f"{warning} The male voice is unavailable right now.".strip()
             except Exception:
                 log.warning("gTTS failed", exc_info=True)
                 warning = f"{warning} Audio could not be generated.".strip()
@@ -215,6 +224,7 @@ class Pipeline:
                 "audio": base64.b64encode(audio).decode() if audio else "",
                 "warning": warning,
                 "voice": spoken_as,
+                "gender": job.gender,
             },
         )
 

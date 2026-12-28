@@ -19,14 +19,26 @@ import uuid
 
 import av
 import numpy as np
-from aiortc import (MediaStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection,
-                    RTCSessionDescription)
-from aiortc.mediastreams import MediaStreamError
 
 from . import config, models
 from .pipeline import Job, Pipeline
 
 log = logging.getLogger("rtc")
+
+try:
+    from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+    from aiortc import MediaStreamTrack
+    from aiortc.mediastreams import MediaStreamError
+    WEBRTC = True
+except ImportError as exc:  # e.g. Windows Smart App Control refusing one of its libraries
+    log.warning("WebRTC is unavailable (%s); audio will go over the WebSocket", exc)
+    WEBRTC = False
+
+    class MediaStreamTrack:  # just enough for OutgoingAudio to exist
+        readyState = "live"
+
+    class MediaStreamError(Exception):
+        pass
 
 OUT_RATE = 48_000
 OUT_SAMPLES = 960  # 20 ms
@@ -129,7 +141,7 @@ def ice_servers() -> list[dict]:
 
 class Participant:
     def __init__(self, send, pipeline: Pipeline, client_id: str, speak: str, hear: str,
-                 solo: bool, send_bytes=None) -> None:
+                 solo: bool, send_bytes=None, voice_pref: str = "female") -> None:
         self._send = send
         self._send_bytes = send_bytes   # set only for socket (fallback) participants
         self.pipeline = pipeline
@@ -138,6 +150,9 @@ class Participant:
         self.hear = hear        # language this person wants to hear
         self.solo = solo        # practice mode: you are your own listener
         self.room: "Room | None" = None
+        self.voice_pref = voice_pref  # "male", "female" or "auto"
+        self.gender = "female" if voice_pref == "auto" else voice_pref
+        self._guesses: collections.deque = collections.deque(maxlen=5)
         self.capturing = False
         self.endpointer = Endpointer()
         self._tasks: list[asyncio.Task] = []
@@ -249,11 +264,20 @@ class Participant:
             else:
                 await self.send({"type": "idle"})
 
+    def _detect_gender(self, utterance: np.ndarray) -> None:
+        guess = models.voice_gender(utterance)
+        if guess:
+            self._guesses.append(guess)
+        if self._guesses:  # majority of recent sentences, so the voice does not flip about
+            self.gender = max(("female", "male"), key=self._guesses.count)
+
     async def translate(self, utterance: np.ndarray) -> None:
         listeners = self.listeners()
         if not listeners:
-            await self.send({"type": "notice", "message": "Nobody else is in the room yet."})
+            await self.send({"type": "notice", "message": "The other person is not connected yet."})
             return
+        if self.voice_pref == "auto":
+            await asyncio.to_thread(self._detect_gender, utterance)
         for listener in listeners:
             utterance_id = uuid.uuid4().hex[:12]
             target = self.hear if self.solo else listener.hear
@@ -280,7 +304,8 @@ class Participant:
                 clarify=clarify,
                 play=play,
                 audio=utterance,
-                mode="speech" if self.solo else "conversation",
+                mode="speech" if self.solo else "call",
+                gender=self.gender,
                 client_id=listener.client_id,
                 voice_id=self.client_id,  # the speaker's voice, saved history stays the listener's
                 utterance_id=utterance_id,
@@ -297,16 +322,7 @@ class Participant:
 
 
 class Room:
-    """Two people, each hearing the other in their own language."""
+    """The two ends of a call, each hearing the other in their own language."""
 
     def __init__(self) -> None:
         self.members: list[Participant] = []
-
-    async def announce(self) -> None:
-        for member in self.members:
-            others = [p for p in self.members if p is not member]
-            await member.send({
-                "type": "peer",
-                "connected": bool(others),
-                "speaks": others[0].speak if others else None,
-            })

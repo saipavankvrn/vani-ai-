@@ -13,6 +13,9 @@ services:
         sync: false
       - key: HF_TOKEN
         sync: false
+      # Sends and checks the email sign-in codes. An address, not a secret.
+      - key: NEON_AUTH_URL
+        value: https://ep-round-salad-brnj2307.neonauth.c-6.ap-southeast-1.aws.neon.tech/neondb/auth
       - key: STUN_URL
         value: stun:stun.l.google.com:19302
       - key: TURN_URL

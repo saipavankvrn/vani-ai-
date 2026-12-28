@@ -2,7 +2,7 @@
 
   ASR  Groq-hosted Whisper large-v3   (the paper's model)
   MT   Groq-hosted LLM, MyMemory as backup (no free service hosts NLLB-200)
-  TTS  gTTS                           (the paper's engine)
+  TTS  edge-tts, male or female voice; gTTS (the paper's engine) if that fails
 """
 import io
 import logging
@@ -173,6 +173,47 @@ class Translator:
                 raise ServiceError("The backup translation service refused the request.")
             out.append(body["responseData"]["translatedText"])
         return " ".join(out).strip()
+
+
+def voice_gender(audio: np.ndarray) -> str | None:
+    """Guess "male" or "female" from the speaker's pitch. None if there is too little voice.
+
+    Autocorrelation on 40 ms frames; adult male voices centre near 120 Hz, female near 210 Hz.
+    """
+    rate, size = config.SAMPLE_RATE, config.SAMPLE_RATE // 25
+    low, high = rate // 400, rate // 70  # lags for 400 Hz down to 70 Hz
+    pitches = []
+    for start in range(0, len(audio) - size, size // 2):
+        frame = audio[start : start + size] - np.mean(audio[start : start + size])
+        if np.sqrt(np.mean(frame**2)) < 0.02:
+            continue
+        spectrum = np.fft.rfft(frame, 2 * size)
+        corr = np.fft.irfft(spectrum * np.conj(spectrum))[: high + 1]
+        corr = corr / np.arange(size, size - high - 1, -1) / (corr[0] / size + 1e-12)
+        peak = corr[low:].max()
+        if peak < 0.5:  # unvoiced
+            continue
+        # The first strong peak: later ones are multiples of the period.
+        lags = np.nonzero(corr[low:] >= 0.85 * peak)[0] + low
+        best = lags[0]
+        while best < high and corr[best + 1] > corr[best]:
+            best += 1
+        pitches.append(rate / best)
+    if len(pitches) < 5:
+        return None
+    return "male" if np.median(pitches) < 165 else "female"
+
+
+def neural_speech(text: str, language: str, gender: str) -> bytes:
+    """A male or female neural voice through edge-tts. Returns MP3 bytes."""
+    import edge_tts
+
+    speaker = edge_tts.Communicate(text, config.VOICES[language][gender],
+                                   connect_timeout=10, receive_timeout=20)
+    audio = b"".join(c["data"] for c in speaker.stream_sync() if c["type"] == "audio")
+    if not audio:
+        raise ServiceError("The voice service returned no audio.")
+    return audio
 
 
 def synthesize(text: str, language: str) -> bytes:

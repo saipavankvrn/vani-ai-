@@ -2,135 +2,272 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Vaani · Speech translator</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23173f35'/%3E%3Cpath d='M8 12v8M13 8v16M19 11v10M24 14v4' stroke='%23fff' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17132e">
+  <title>Vaani · Talk in your language</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M0 0h16v16H0z' fill='%232743d6'/%3E%3Cpath d='M16 0h16v16H16z' fill='%23ffb000'/%3E%3Cpath d='M0 16h16v16H0z' fill='%2308794a'/%3E%3Cpath d='M16 16h16v16H16z' fill='%23c4145c'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wght@500;700&family=Noto+Sans:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Noto+Sans+Tamil:wght@400;500;600&family=Noto+Sans+Telugu:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wght@400;500;700&family=Anek+Latin:wght@400;500;600;700&family=Anek+Tamil:wght@400;500;700&family=Anek+Telugu:wght@400;500;700&family=Baloo+2:wght@700;800&family=Baloo+Tammudu+2:wght@700;800&family=Baloo+Thambi+2:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Vaani</h1>
-      <p>Speak in one language, hear it in another.</p>
+  <svg hidden xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.5 3.5 9 3l2 5-2.2 1.6a12 12 0 0 0 5.6 5.6L16 13l5 2-.5 2.5a3.5 3.5 0 0 1-3.7 2.8C9.9 19.8 4.2 14.1 3.7 7.2a3.5 3.5 0 0 1 2.8-3.7Z"/></symbol>
+    <symbol id="i-end" viewBox="0 0 24 24"><path d="M3 15.5c-.6-2 .2-3.7 2-4.6a16 16 0 0 1 14 0c1.8.9 2.6 2.6 2 4.6l-.5 1.5-4.500-1v-2.7a11 11 0 0 0-8 0V16l-4.500 1Z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M9 5.5A3 3 0 0 1 15 6v4M15 13a3 3 0 0 1-6-2V9M5 11a7 7 0 0 0 11.5 5.3M19 11a7 7 0 0 1-.4 2.3M12 18v3M8 21h8M4 3l16 18"/></symbol>
+    <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M4 18v-5a8 8 0 0 1 16 0v5"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></symbol>
+    <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 4-4 4.5-4 8a3 3 0 0 1-5.5 1.7M9.5 9a2.5 2.5 0 0 1 5 0c0 1.5-2 2-2 3.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 6h11v12H9l-6-6ZM12 9.5l5 5M17 9.5l-5 5"/></symbol>
+    <symbol id="i-translate" viewBox="0 0 24 24"><path d="M3 6h10M8 4v2M11 6c-1 4-4 7-8 8.5M5 9c1 2.5 3.5 4.5 6 5.5M12 21l4.5-11L21 21M13.8 17h5.4"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4.5l3 2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.5-6 8-6s7 1.5 8 6"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h15l-4-4M20 16H5l4 4"/></symbol>
+  </svg>
+
+  <div id="boot" class="boot" role="status">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <p id="boot-text">Opening Vaani…</p>
+  </div>
+
+  <!-- signed out -->
+  <section id="view-signin" class="signin" hidden aria-labelledby="signin-title">
+    <div class="chart" aria-hidden="true">
+      <div class="cell" data-lang="en"><b lang="en">A</b><span lang="en">Hello, how are you?</span></div>
+      <div class="cell" data-lang="hi"><b lang="hi">अ</b><span lang="hi">नमस्ते, आप कैसे हैं?</span></div>
+      <div class="cell" data-lang="te"><b lang="te">అ</b><span lang="te">నమస్కారం, ఎలా ఉన్నారు?</span></div>
+      <div class="cell" data-lang="ta"><b lang="ta">அ</b><span lang="ta">வணக்கம், எப்படி இருக்கிறீர்கள்?</span></div>
     </div>
-    <p id="server-status" class="status" role="status" data-state="loading">Starting…</p>
-  </header>
+    <div class="signin-panel">
+      <p class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Vaani</p>
+      <h1 id="signin-title">Talk in your language. They hear it in theirs.</h1>
+      <p class="lede">Voice calls between English, Hindi, Telugu and Tamil, translated as you speak.</p>
 
-  <main>
-    <div class="modes" role="tablist" aria-label="How to translate">
-      <button role="tab" id="tab-solo" aria-selected="true" aria-controls="workspace">Speak</button>
-      <button role="tab" id="tab-text" aria-selected="false" aria-controls="workspace" tabindex="-1">Type</button>
-      <button role="tab" id="tab-room" aria-selected="false" aria-controls="workspace" tabindex="-1">Two-person talk</button>
+      <form id="email-form" novalidate>
+        <label for="email">Email address</label>
+        <input id="email" type="email" autocomplete="email" required placeholder="you@college.edu">
+        <button class="button big" type="submit">Email me a code</button>
+      </form>
+
+      <form id="code-form" hidden novalidate>
+        <label for="code">Enter the code sent to <strong id="code-email"></strong></label>
+        <input id="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+        <button class="button big" type="submit">Sign in</button>
+        <p class="row">
+          <button id="code-again" type="button" class="link">Send a new code</button>
+          <button id="code-back" type="button" class="link">Use another email</button>
+        </p>
+      </form>
+      <p id="signin-message" class="message" role="alert"></p>
+      <p class="fine">A college project. Speech and text are processed by Groq and Microsoft's voice service. Only text is saved, never your audio.</p>
     </div>
+  </section>
 
-    <div class="languages">
-      <label>
-        <span id="source-label">I will speak</span>
-        <select id="source"></select>
-      </label>
-      <button id="swap" type="button" class="icon-button" aria-label="Swap languages" title="Swap languages">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>
-      </button>
-      <label>
-        <span id="target-label">Translate into</span>
-        <select id="target"></select>
-      </label>
-    </div>
+  <!-- first sign-in -->
+  <section id="view-setup" class="setup" hidden aria-labelledby="setup-title">
+    <form id="setup-form" class="sheet" novalidate>
+      <h1 id="setup-title">How should people hear you?</h1>
+      <label class="field">Your name<input name="name" maxlength="40" autocomplete="name" required></label>
+      <fieldset>
+        <legend>The language you speak and want to hear</legend>
+        <div class="tiles"></div>
+      </fieldset>
+      <fieldset>
+        <legend>The voice that speaks your translations</legend>
+        <div class="choices">
+          <label><input type="radio" name="voice" value="female"><span>Female</span></label>
+          <label><input type="radio" name="voice" value="male"><span>Male</span></label>
+          <label><input type="radio" name="voice" value="auto"><span>Detect from my voice</span></label>
+        </div>
+      </fieldset>
+      <button class="button big" type="submit">Start calling</button>
+      <p class="message" role="alert"></p>
+    </form>
+  </section>
 
-    <section class="room-bar" id="room-bar" hidden aria-label="Conversation room">
-      <label>Room code
-        <input id="room-code" maxlength="12" autocomplete="off" spellcheck="false">
-      </label>
-      <button id="room-join" type="button" class="button">Join room</button>
-      <button id="room-leave" type="button" class="button quiet" hidden>Leave</button>
-      <p id="room-status">Share the same code with the other person, then both join.</p>
-    </section>
+  <!-- app -->
+  <div id="app" class="app" hidden>
+    <header class="rail">
+      <p class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Vaani</p>
+      <nav aria-label="Sections">
+        <button type="button" data-nav="calls" aria-current="page"><svg aria-hidden="true"><use href="#i-phone"/></svg>Calls</button>
+        <button type="button" data-nav="translate"><svg aria-hidden="true"><use href="#i-translate"/></svg>Translate</button>
+        <button type="button" data-nav="history"><svg aria-hidden="true"><use href="#i-history"/></svg>History</button>
+        <button type="button" data-nav="me"><svg aria-hidden="true"><use href="#i-user"/></svg>You</button>
+      </nav>
+      <p id="line-status" class="line-status" role="status" data-state="off">Connecting…</p>
+    </header>
 
-    <details class="voice" id="voice">
-      <summary>Use my own voice <span id="voice-state" class="hint">Off</span></summary>
-      <p class="hint">Hindi, Telugu and Tamil translations can be spoken in a copy of your voice. English stays in the standard voice. The free service allows only a few sentences a day.</p>
-      <label class="voice-language">Read in
-        <select id="voice-language"></select>
-      </label>
-      <p id="voice-sample" class="passage"></p>
-      <label class="check"><input type="checkbox" id="voice-consent"> <span>This is my own voice. Send this sample to Hugging Face to copy it.</span></label>
-      <div class="voice-actions">
-        <button id="voice-record" type="button" class="button" disabled>Record the sentence</button>
-        <button id="voice-remove" type="button" class="button quiet" hidden>Remove my voice</button>
-      </div>
-      <p id="voice-message" class="hint" role="status"></p>
-    </details>
+    <main>
+      <p id="server-notice" class="message banner" role="alert" hidden></p>
 
-    <div id="workspace" class="workspace" role="tabpanel">
-      <section class="pane input-pane">
-        <div id="speech-input">
-          <div class="pane-head">
-            <h2>Read this aloud</h2>
-            <button id="next-passage" type="button" class="link">Another passage</button>
+      <section id="page-calls" class="page calls" aria-labelledby="calls-title">
+        <h1 id="calls-title" class="sr">Calls</h1>
+        <div class="my-id">
+          <b class="glyph" aria-hidden="true"></b>
+          <div>
+            <p>Your Vaani ID</p>
+            <p id="my-id" class="id-number"></p>
           </div>
-          <p id="passage" class="passage"></p>
-          <p class="hint">Or say anything you like. Pause for a second and that part is translated.</p>
-
-          <div class="mic-row">
-            <button id="mic" type="button" class="mic" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
-              <span id="mic-label">Start speaking</span>
-            </button>
-            <canvas id="meter" width="220" height="40" aria-hidden="true"></canvas>
-          </div>
-          <p id="transport-note" class="hint" hidden>This network does not allow WebRTC, so audio is being sent over the web connection.</p>
-          <label class="check"><input type="checkbox" id="play-original"> <span id="original-label">Also play my original voice (use headphones)</span></label>
+          <button id="copy-id" type="button" class="button on-colour"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
         </div>
 
-        <form id="text-input" hidden>
-          <div class="pane-head">
-            <h2><label for="text">Text to translate</label></h2>
-            <button id="use-passage" type="button" class="link">Insert a sample</button>
+        <form id="dial-form" class="dialer" novalidate>
+          <label for="dial">Call someone by their ID</label>
+          <input id="dial" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="0000 0000">
+          <div id="dial-preview" class="preview" role="status"></div>
+          <div class="keypad" role="group" aria-label="Number pad">
+            <button type="button">1</button><button type="button">2</button><button type="button">3</button>
+            <button type="button">4</button><button type="button">5</button><button type="button">6</button>
+            <button type="button">7</button><button type="button">8</button><button type="button">9</button>
+            <span></span><button type="button">0</button>
+            <button type="button" id="dial-erase" aria-label="Delete last digit"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
           </div>
-          <textarea id="text" maxlength="2000" rows="8" placeholder="Type or paste text here"></textarea>
-          <div class="form-foot">
-            <span id="count">0 / 2000</span>
-            <button id="translate" type="submit" class="button">Translate</button>
-          </div>
+          <button id="dial-call" class="button big call-button" type="submit" disabled><svg aria-hidden="true"><use href="#i-phone"/></svg>Call</button>
+          <p id="dial-message" class="message" role="alert"></p>
         </form>
-      </section>
 
-      <section class="pane output-pane" aria-labelledby="output-title">
-        <div class="pane-head">
-          <h2 id="output-title">Translation</h2>
+        <div class="recents">
+          <h2>Recent calls</h2>
+          <ul id="recents"></ul>
+          <p id="recents-empty" class="empty">No calls yet. Send your ID to a friend, or enter theirs to call them. Both of you need Vaani open.</p>
         </div>
-        <p id="notice" class="notice" role="alert" hidden></p>
-        <p id="progress" class="progress" role="status" hidden></p>
-        <ol id="results" class="results" aria-live="polite"></ol>
-        <p id="empty" class="empty">Your transcript and the translated audio will appear here.</p>
       </section>
-    </div>
 
-    <audio id="translated-audio" autoplay></audio>
-    <audio id="original-audio" autoplay muted></audio>
+      <section id="page-translate" class="page" hidden aria-labelledby="translate-title">
+        <div class="page-head">
+          <h1 id="translate-title">Translate</h1>
+          <div class="segmented" role="group" aria-label="Input">
+            <button type="button" id="by-voice" aria-pressed="true">Speak</button>
+            <button type="button" id="by-text" aria-pressed="false">Type</button>
+          </div>
+        </div>
+        <div class="pair">
+          <label class="field">From<select id="source"></select></label>
+          <button id="swap" type="button" class="icon-button" aria-label="Swap languages"><svg aria-hidden="true"><use href="#i-swap"/></svg></button>
+          <label class="field">To<select id="target"></select></label>
+        </div>
+        <div class="workbench">
+          <div class="sheet">
+            <div id="speech-input">
+              <div class="row between"><h2>Read this aloud</h2><button id="next-passage" type="button" class="link">Another passage</button></div>
+              <p id="passage" class="passage"></p>
+              <p class="hint">Or say anything. Pause for a second and that sentence is translated.</p>
+              <div class="mic-row">
+                <button id="mic" type="button" class="button big" aria-pressed="false"><svg aria-hidden="true"><use href="#i-mic"/></svg><span>Start speaking</span></button>
+                <canvas id="meter" width="200" height="40" aria-hidden="true"></canvas>
+              </div>
+              <label class="check"><input type="checkbox" id="play-original"><span>Also play my own voice back (use headphones)</span></label>
+            </div>
+            <form id="text-input" hidden>
+              <div class="row between"><label for="text">Text to translate</label><button id="use-passage" type="button" class="link">Insert a sample</button></div>
+              <textarea id="text" maxlength="2000" rows="7" placeholder="Type or paste text"></textarea>
+              <div class="row between"><span id="count" class="hint">0 / 2000</span><button id="translate-button" type="submit" class="button" disabled>Translate</button></div>
+            </form>
+          </div>
+          <div class="sheet">
+            <h2>Translation</h2>
+            <p id="practice-notice" class="message" role="alert"></p>
+            <p id="progress" class="progress" role="status"></p>
+            <ol id="results" aria-live="polite"></ol>
+            <p id="results-empty" class="empty">What you said, the translation and its voice appear here, with how long each step took.</p>
+          </div>
+        </div>
+      </section>
 
-    <section class="history" aria-labelledby="history-title">
-      <div class="pane-head">
-        <h2 id="history-title">History</h2>
-        <span>
-          <span id="confirm-clear" hidden>Delete all saved translations?
-            <button id="clear-yes" type="button" class="link danger">Delete</button>
-            <button id="clear-no" type="button" class="link">Keep</button>
+      <section id="page-history" class="page" hidden aria-labelledby="history-title">
+        <div class="page-head">
+          <h1 id="history-title">History</h1>
+          <span class="row">
+            <span id="confirm-clear" hidden>Delete all saved translations?
+              <button id="clear-yes" type="button" class="link danger">Delete</button>
+              <button id="clear-no" type="button" class="link">Keep</button>
+            </span>
+            <button id="clear" type="button" class="link" hidden>Clear history</button>
           </span>
-          <button id="clear" type="button" class="link" hidden>Clear history</button>
-        </span>
-      </div>
-      <p id="history-note" class="hint">Text is saved. Your recordings are not.</p>
-      <ul id="history"></ul>
-    </section>
-  </main>
+        </div>
+        <p id="history-note" class="hint">Loading…</p>
+        <ul id="history"></ul>
+      </section>
 
-  <footer>Speech and text are sent to Groq, Google (voice) and MyMemory (backup translation) to be processed. If you use your own voice, your sample and the translated text also go to Hugging Face.</footer>
+      <section id="page-me" class="page narrow" hidden aria-labelledby="me-title">
+        <h1 id="me-title">You</h1>
+        <form id="me-form" class="sheet" novalidate>
+          <label class="field">Your name<input name="name" maxlength="40" autocomplete="name" required></label>
+          <fieldset>
+            <legend>The language you speak and want to hear</legend>
+            <div class="tiles"></div>
+          </fieldset>
+          <fieldset>
+            <legend>The voice that speaks your translations</legend>
+            <div class="choices">
+              <label><input type="radio" name="voice" value="female"><span>Female</span></label>
+              <label><input type="radio" name="voice" value="male"><span>Male</span></label>
+              <label><input type="radio" name="voice" value="auto"><span>Detect from my voice</span></label>
+            </div>
+          </fieldset>
+          <button class="button" type="submit">Save changes</button>
+          <p class="message" role="status"></p>
+        </form>
+
+        <div class="sheet" id="own-voice">
+          <h2>Use a copy of my voice <span id="voice-state" class="tag">Off</span></h2>
+          <p class="hint">Hindi, Telugu and Tamil translations can be spoken in a copy of your own voice. English stays in the male or female voice. The free service allows only a few sentences a day.</p>
+          <label class="field">Read in<select id="voice-language"></select></label>
+          <p id="voice-sample" class="passage"></p>
+          <label class="check"><input type="checkbox" id="voice-consent"><span>This is my own voice. Send this sample to Hugging Face to copy it.</span></label>
+          <div class="row">
+            <button id="voice-record" type="button" class="button" disabled>Record the sentence</button>
+            <button id="voice-remove" type="button" class="button quiet" hidden>Remove my voice</button>
+          </div>
+          <p id="voice-message" class="message" role="status"></p>
+        </div>
+
+        <div class="sheet">
+          <p class="hint">Signed in as <strong id="me-email"></strong></p>
+          <button id="signout" type="button" class="button quiet">Sign out</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ringing and in call -->
+  <div id="call" class="call" hidden role="dialog" aria-modal="true" aria-labelledby="call-name">
+    <div class="call-head">
+      <div class="side peer">
+        <b class="glyph" aria-hidden="true"></b>
+        <p id="call-name" class="call-name"></p>
+        <p id="call-peer-info"></p>
+      </div>
+      <div class="side you">
+        <b class="glyph" aria-hidden="true"></b>
+        <p class="call-name">You</p>
+        <p id="call-me-info"></p>
+      </div>
+    </div>
+    <div class="call-state">
+      <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <p id="call-status" role="status"></p>
+      <p id="call-timer"></p>
+    </div>
+    <ol id="captions" aria-live="polite"></ol>
+    <p id="call-notice" class="message" role="alert"></p>
+
+    <div id="incoming-controls" class="controls" hidden>
+      <button id="decline" type="button" class="round stop"><svg aria-hidden="true"><use href="#i-end"/></svg><span>Decline</span></button>
+      <button id="accept" type="button" class="round go"><svg aria-hidden="true"><use href="#i-phone"/></svg><span>Accept</span></button>
+    </div>
+    <div id="active-controls" class="controls" hidden>
+      <button id="mute" type="button" class="round in-call" aria-pressed="false"><svg aria-hidden="true"><use href="#i-mic"/></svg><span>Mute</span></button>
+      <button id="original" type="button" class="round in-call" aria-pressed="false"><svg aria-hidden="true"><use href="#i-ear"/></svg><span>Real voice</span></button>
+      <button id="headphones" type="button" class="round in-call" aria-pressed="false"><svg aria-hidden="true"><use href="#i-headphones"/></svg><span>Headphones</span></button>
+      <button id="hangup" type="button" class="round stop"><svg aria-hidden="true"><use href="#i-end"/></svg><span>End</span></button>
+    </div>
+  </div>
 
   <script src="/static/passages.js"></script>
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

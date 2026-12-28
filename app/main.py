@@ -1,68 +1,219 @@
-"""FastAPI server: static UI, text translation API and the WebRTC signaling socket."""
+"""FastAPI server: sign-in, call signalling, the media socket and the translation API."""
 import asyncio
+import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
+from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, models, voice
+from . import auth, config, models, voice
+from .calls import Hub, Line, public
 from .pipeline import Job, Pipeline
-from .rtc import Participant, Room, ice_servers
+from .rtc import WEBRTC, Participant, ice_servers
 from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("aioice").setLevel(logging.WARNING)
 log = logging.getLogger("main")
 
-CLIENT_ID = r"^[A-Za-z0-9-]{8,64}$"
-ROOM_CODE = re.compile(r"^[A-Z0-9]{4,12}$")
-rooms: dict[str, Room] = {}
+COOKIE = "vaani_session"
+EMAIL = r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$"
 recent: dict[str, list[float]] = {}
+cached: dict[str, tuple[float, dict]] = {}  # session hash -> (read at, user)
 
 
-def too_many(connection) -> bool:
-    """Sliding one-minute window per address."""
-    # Behind a host's proxy the real address is the last X-Forwarded-For entry.
-    forwarded = connection.headers.get("x-forwarded-for", "")
-    address = forwarded.split(",")[-1].strip() or (connection.client.host if connection.client else "?")
+def limited(key: str, most: int, seconds: int) -> bool:
+    """Sliding window: True once `key` has been used `most` times in `seconds`."""
     now = time.monotonic()
     if len(recent) > 10_000:
         recent.clear()
-    hits = [t for t in recent.get(address, []) if now - t < 60]
-    limited = len(hits) >= config.RATE_LIMIT_PER_MINUTE
-    if not limited:
+    hits = [t for t in recent.get(key, []) if now - t < seconds]
+    full = len(hits) >= most
+    if not full:
         hits.append(now)
-    recent[address] = hits
-    return limited
+    recent[key] = hits
+    return full
+
+
+def too_many(connection) -> bool:
+    """Per-address limit that protects the free API quotas."""
+    # Behind a host's proxy the real address is the last X-Forwarded-For entry.
+    forwarded = connection.headers.get("x-forwarded-for", "")
+    address = forwarded.split(",")[-1].strip() or (connection.client.host if connection.client else "?")
+    return limited(address, config.RATE_LIMIT_PER_MINUTE, 60)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    cached.clear()
     app.state.store = Store()
     app.state.pipeline = Pipeline(app.state.store)
+    app.state.hub = Hub(app.state.store)
     await app.state.pipeline.start()
     yield
     await app.state.pipeline.stop()
 
 
-app = FastAPI(title="Voice translator", lifespan=lifespan)
+app = FastAPI(title="Vaani", lifespan=lifespan)
 
 
 @app.middleware("http")
-async def no_stale_assets(request: Request, call_next):
+async def headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-cache"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
     return response
 
+
+async def _database(fn, *args):
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except Exception:
+        log.exception("Database error")
+        raise HTTPException(503, "The database is not reachable right now. Try again.")
+
+
+# ---------- sessions ----------
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def session_user(token: str | None) -> dict | None:
+    if not token:
+        return None
+    key = _hash(token)
+    hit = cached.get(key)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    user = await _database(app.state.store.session_user, key)
+    if len(cached) > 5_000:
+        cached.clear()
+    if user:
+        cached[key] = (time.monotonic(), user)
+    return user
+
+
+async def current_user(request: Request) -> dict:
+    user = await session_user(request.cookies.get(COOKIE))
+    if not user:
+        raise HTTPException(401, "Sign in to continue.")
+    return user
+
+
+class EmailBody(BaseModel):
+    email: str = Field(max_length=256)
+
+
+class VerifyBody(EmailBody):
+    code: str = Field(pattern=r"^\d{4,8}$")
+
+
+def _email(value: str) -> str:
+    value = value.strip().lower()
+    if not re.match(EMAIL, value):
+        raise HTTPException(400, "Enter a valid email address.")
+    return value
+
+
+@app.post("/api/auth/code")
+async def request_code(body: EmailBody, request: Request):
+    email = _email(body.email)
+    if too_many(request) or limited(f"code:{email}", 3, 600):
+        raise HTTPException(429, "Too many codes were requested. Wait a few minutes.")
+    try:
+        await auth.send_code(email)
+    except models.ServiceError as exc:
+        raise HTTPException(502, str(exc))
+    return {"sent": True, "development": config.DEV_LOGIN}
+
+
+@app.post("/api/auth/verify")
+async def verify_code(body: VerifyBody, request: Request, response: Response):
+    email = _email(body.email)
+    if too_many(request) or limited(f"try:{email}", 6, 600):
+        raise HTTPException(429, "Too many attempts. Wait a few minutes.")
+    try:
+        ok = await auth.check_code(email, body.code)
+    except models.ServiceError as exc:
+        raise HTTPException(502, str(exc))
+    if not ok:
+        raise HTTPException(400, "That code is wrong or has expired.")
+    user = await _database(app.state.store.user_by_email, email)
+    token = secrets.token_urlsafe(32)
+    age = config.SESSION_DAYS * 86400
+    await _database(app.state.store.add_session, _hash(token), user["id"], int(time.time()) + age)
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(COOKIE, token, max_age=age, httponly=True, samesite="lax", secure=secure)
+    return user
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE)
+    if token:
+        cached.pop(_hash(token), None)
+        await _database(app.state.store.end_session, _hash(token))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+class Profile(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    language: str
+    voice: Literal["male", "female", "auto"]
+
+
+@app.get("/api/me")
+async def me(user: dict = Depends(current_user)):
+    return user
+
+
+@app.post("/api/me")
+async def update_me(body: Profile, user: dict = Depends(current_user)):
+    name = " ".join(body.name.split())
+    if not name or body.language not in config.LANGUAGES:
+        raise HTTPException(400, "Enter your name and choose a language.")
+    await _database(app.state.store.update_user, user["id"], name, body.language, body.voice)
+    cached.clear()
+    fresh = {**user, "name": name, "language": body.language, "voice": body.voice}
+    for line in app.state.hub.lines.get(user["id"], ()):
+        line.user = fresh
+    return fresh
+
+
+@app.get("/api/users/{user_id}")
+async def find_user(user_id: str, request: Request, user: dict = Depends(current_user)):
+    if too_many(request):
+        raise HTTPException(429, "Too many searches. Wait a minute.")
+    found = await _database(app.state.store.user, user_id) if re.fullmatch(r"\d{8}", user_id) else None
+    if not found or found["id"] == user["id"]:
+        raise HTTPException(404, "No one has that ID.")
+    return {**public(found), "online": app.state.hub.online(user_id)}
+
+
+@app.get("/api/calls")
+async def call_log(user: dict = Depends(current_user)):
+    rows = await _database(app.state.store.calls, user["id"])
+    for row in rows:
+        row["outgoing"] = bool(row["outgoing"])
+        row["peer_name"] = row["peer_name"] or "Unnamed"
+        row["online"] = app.state.hub.online(row["peer_id"])
+    return rows
+
+
+# ---------- translation ----------
 
 @app.get("/")
 async def index():
@@ -76,6 +227,7 @@ async def status():
         "ready": pipeline.ready.is_set() and not pipeline.error,
         "error": pipeline.error,
         "database": app.state.store.backend,
+        "webrtc": config.USE_WEBRTC and WEBRTC,
         "ice_servers": ice_servers(),
         "threshold": config.CONFIDENCE_THRESHOLD,
         "voice_samples": voice.SAMPLES,
@@ -88,11 +240,10 @@ class TextRequest(BaseModel):
     text: str = Field(min_length=1, max_length=config.MAX_TEXT_CHARS)
     source: str
     target: str
-    client_id: str = Field(pattern=CLIENT_ID)
 
 
 @app.post("/api/translate")
-async def translate_text(body: TextRequest, request: Request):
+async def translate_text(body: TextRequest, request: Request, user: dict = Depends(current_user)):
     if too_many(request):
         raise HTTPException(429, "Too many requests. Wait a minute and try again.")
     if body.source not in config.LANGUAGES or body.target not in config.LANGUAGES:
@@ -107,7 +258,8 @@ async def translate_text(body: TextRequest, request: Request):
 
     done = await app.state.pipeline.submit(Job(
         source=body.source, target=body.target, text=body.text.strip(), emit=ignore,
-        mode="text", client_id=body.client_id, utterance_id=uuid.uuid4().hex[:12],
+        mode="text", client_id=user["id"], utterance_id=uuid.uuid4().hex[:12],
+        gender="male" if user["voice"] == "male" else "female",
     ))
     result = await done
     if result["type"] == "error":
@@ -115,10 +267,33 @@ async def translate_text(body: TextRequest, request: Request):
     return result
 
 
+@app.get("/api/history")
+async def history(user: dict = Depends(current_user)):
+    return await _database(app.state.store.history, user["id"])
+
+
+class Rating(BaseModel):
+    rating: int = Field(ge=1, le=5)
+
+
+@app.post("/api/history/{record_id}/rating")
+async def rate(record_id: int, body: Rating, user: dict = Depends(current_user)):
+    if not await _database(app.state.store.rate, user["id"], record_id, body.rating):
+        raise HTTPException(404, "That translation was not found.")
+    return {"ok": True}
+
+
+@app.delete("/api/history")
+async def clear_history(user: dict = Depends(current_user)):
+    return {"deleted": await _database(app.state.store.clear, user["id"])}
+
+
+# ---------- my own voice ----------
+
 @app.post("/api/voice")
-async def save_voice(request: Request, client_id: str, language: str, consent: bool = False):
+async def save_voice(request: Request, language: str, consent: bool = False,
+                     user: dict = Depends(current_user)):
     """The body is the recording itself. A non-simple content type keeps other sites out (CORS)."""
-    _check_client(client_id)
     if too_many(request):
         raise HTTPException(429, "Too many requests. Wait a minute and try again.")
     if not consent:
@@ -139,80 +314,96 @@ async def save_voice(request: Request, client_id: str, language: str, consent: b
         raise HTTPException(400, str(exc))
     if not voice.matches(heard, voice.SAMPLES[language]):
         raise HTTPException(400, "That did not sound like the sentence shown. Read it again, clearly.")
-    voice.put(client_id, sample, voice.SAMPLES[language])
+    voice.put(user["id"], sample, voice.SAMPLES[language])
     return {"saved": True}
 
 
 @app.get("/api/voice")
-async def has_voice(client_id: str):
-    _check_client(client_id)
-    return {"saved": voice.get(client_id) is not None}
+async def has_voice(user: dict = Depends(current_user)):
+    return {"saved": voice.get(user["id"]) is not None}
 
 
 @app.delete("/api/voice")
-async def forget_voice(client_id: str):
-    _check_client(client_id)
-    voice.remove(client_id)
+async def forget_voice(user: dict = Depends(current_user)):
+    voice.remove(user["id"])
     return {"saved": False}
 
 
-@app.get("/api/history")
-async def history(client_id: str):
-    _check_client(client_id)
-    return await _database(app.state.store.history, client_id)
+# ---------- sockets ----------
 
-
-class Rating(BaseModel):
-    client_id: str = Field(pattern=CLIENT_ID)
-    rating: int = Field(ge=1, le=5)
-
-
-@app.post("/api/history/{record_id}/rating")
-async def rate(record_id: int, body: Rating):
-    if not await _database(app.state.store.rate, body.client_id, record_id, body.rating):
-        raise HTTPException(404, "That translation was not found.")
-    return {"ok": True}
-
-
-@app.delete("/api/history")
-async def clear_history(client_id: str):
-    _check_client(client_id)
-    return {"deleted": await _database(app.state.store.clear, client_id)}
-
-
-def _check_client(client_id: str) -> None:
-    if not re.match(CLIENT_ID, client_id):
-        raise HTTPException(400, "Invalid client id.")
-
-
-async def _database(fn, *args):
-    try:
-        return await asyncio.to_thread(fn, *args)
-    except Exception:
-        log.exception("Database error")
-        raise HTTPException(503, "The history database is not reachable right now.")
-
-
-@app.websocket("/ws")
-async def signaling(ws: WebSocket):
-    # Browsers let any web page open a socket to localhost, so require our own origin.
+async def _open(ws: WebSocket) -> dict | None:
+    """Accept a socket only from our own pages and a signed-in user."""
+    # Browsers let any web page open a socket elsewhere, so require our own origin.
     origin = ws.headers.get("origin")
     if origin and urlsplit(origin).netloc != ws.headers.get("host"):
         await ws.close(code=1008)
-        return
+        return None
+    user = await session_user(ws.cookies.get(COOKIE))
+    if not user:
+        await ws.close(code=4401)
+        return None
     await ws.accept()
-    lock = asyncio.Lock()
+    return user
 
+
+def _sender(ws: WebSocket, lock: asyncio.Lock):
     async def send(message: dict) -> None:
         async with lock:
             await ws.send_text(json.dumps(message, ensure_ascii=False))
+    return send
+
+
+@app.websocket("/ws/line")
+async def line_socket(ws: WebSocket):
+    """Presence and call set-up."""
+    user = await _open(ws)
+    if not user:
+        return
+    hub: Hub = app.state.hub
+    line = Line(user, _sender(ws, asyncio.Lock()))
+    hub.join(line)
+    try:
+        while True:
+            try:
+                message = json.loads(await ws.receive_text())
+                kind = message["type"]
+                call_id = str(message.get("call_id", ""))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                await line.send({"type": "error", "message": "Malformed message."})
+                continue
+            if kind == "call":
+                if limited(f"dial:{line.user['id']}", 12, 60):
+                    await line.send({"type": "call_failed", "message": "Too many calls. Wait a minute."})
+                else:
+                    await hub.dial(line, re.sub(r"\D", "", str(message.get("to", ""))))
+            elif kind == "accept":
+                await hub.accept(line, call_id)
+            elif kind == "hangup":
+                await hub.hang_up(line, call_id)
+            elif kind == "mute":
+                await hub.mute(line, call_id, bool(message.get("on")))
+            elif kind == "ping":
+                await line.send({"type": "pong"})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        await hub.leave(line)
+
+
+@app.websocket("/ws")
+async def media_socket(ws: WebSocket):
+    """Audio: a practice session (you hear yourself translated) or one side of a call."""
+    user = await _open(ws)
+    if not user:
+        return
+    lock = asyncio.Lock()
+    send = _sender(ws, lock)
 
     async def send_bytes(data: bytes) -> None:
         async with lock:
             await ws.send_bytes(data)
 
     me: Participant | None = None
-    room_code = ""
     try:
         while True:
             packet = await ws.receive()
@@ -230,30 +421,29 @@ async def signaling(ws: WebSocket):
                 continue
 
             if kind in ("offer", "join") and me is None:  # join: no WebRTC
+                mode, call, problem = message.get("mode"), None, ""
                 speak, hear = message.get("speak"), message.get("hear")
-                mode = message.get("mode")
-                client_id = str(message.get("client_id", ""))
-                room_code = str(message.get("room", "")).upper()
-                problem = ""
-                if speak not in config.LANGUAGES or hear not in config.LANGUAGES:
-                    problem = "Unsupported language."
-                elif mode not in ("solo", "room"):
+                if mode == "call":
+                    call = app.state.hub.calls.get(str(message.get("call_id", "")))
+                    if not call or not call.answered or not call.has(user["id"]):
+                        problem = "That call has ended."
+                    else:  # each side speaks and hears their own language
+                        mine = call.caller if call.caller["id"] == user["id"] else call.callee
+                        speak = hear = mine["language"]
+                elif mode != "solo":
                     problem = "Unknown mode."
-                elif not re.match(CLIENT_ID, client_id):
-                    problem = "Invalid client id."
-                elif mode == "solo" and speak == hear:
+                elif speak not in config.LANGUAGES or hear not in config.LANGUAGES:
+                    problem = "Unsupported language."
+                elif speak == hear:
                     problem = "Choose two different languages."
-                elif mode == "room" and not ROOM_CODE.match(room_code):
-                    problem = "Room code must be 4 to 12 letters or numbers."
-                elif mode == "room" and len(rooms.get(room_code, Room()).members) >= 2:
-                    problem = "That room already has two people."
-                elif too_many(ws):
+                if not problem and too_many(ws):
                     problem = "Too many connections. Wait a minute and try again."
                 if problem:
                     await send({"type": "error", "message": problem, "fatal": True})
                     continue
-                me = Participant(send, app.state.pipeline, client_id, speak, hear, mode == "solo",
-                                 send_bytes=send_bytes if kind == "join" else None)
+                me = Participant(send, app.state.pipeline, user["id"], speak, hear, mode == "solo",
+                                 send_bytes=send_bytes if kind == "join" else None,
+                                 voice_pref=user["voice"])
                 try:
                     answer = await me.answer(str(message.get("sdp", ""))) if me.pc else ""
                 except Exception:
@@ -262,24 +452,20 @@ async def signaling(ws: WebSocket):
                     me = None
                     await send({"type": "error", "message": "Could not set up audio.", "fatal": True})
                     continue
-                if mode == "room":
-                    me.room = rooms.setdefault(room_code, Room())
+                if call:
+                    me.room = call.room
+                    # A retry after a failed WebRTC attempt replaces this user's old seat.
+                    me.room.members[:] = [p for p in me.room.members if p.client_id != user["id"]]
                     me.room.members.append(me)
                 await send({"type": "answer", "sdp": answer} if me.pc else {"type": "joined"})
-                if me.room:
-                    await me.room.announce()
             elif kind == "capture" and me:
                 await me.set_capturing(bool(message.get("on")))
     except WebSocketDisconnect:
         pass
     finally:
         if me:
-            if me.room:
+            if me.room and me in me.room.members:
                 me.room.members.remove(me)
-                if me.room.members:
-                    await me.room.announce()
-                else:
-                    rooms.pop(room_code, None)
             await me.close()
 
 

@@ -1,13 +1,15 @@
-"""Drive the running server like two browsers would, over real WebRTC.
+"""Drive the running server like two browsers would, over real WebRTC: practice, then a call.
 
 Start the server first, then:  python -m tests.e2e_webrtc
+It signs two test accounts in by writing sessions to the same database as the server.
 """
 import asyncio
 import base64
 import fractions
+import hashlib
 import json
+import secrets
 import time
-import uuid
 
 import av
 import numpy as np
@@ -15,6 +17,7 @@ import websockets
 from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
 
 from app import models
+from app.store import Store
 
 URL = "ws://127.0.0.1:8000/ws"
 RATE = 48_000
@@ -47,9 +50,18 @@ class Mic(MediaStreamTrack):
         return frame
 
 
+def sign_in(name, language):
+    """Returns (user id, headers) for a test account."""
+    store, token = Store(), secrets.token_urlsafe(32)
+    user = store.user_by_email(f"{name}@example.invalid")
+    store.update_user(user["id"], name, language, "female")
+    store.add_session(hashlib.sha256(token.encode()).hexdigest(), user["id"], int(time.time()) + 600)
+    return user["id"], {"Cookie": f"vaani_session={token}"}
+
+
 class Client:
-    def __init__(self, mode, speak, hear, room=""):
-        self.args = {"mode": mode, "speak": speak, "hear": hear, "room": room}
+    def __init__(self, headers, **join):
+        self.headers, self.args = headers, join
         self.mic, self.pc = Mic(), RTCPeerConnection()
         self.loud = {0: 0.0, 1: 0.0}  # seconds of audible audio on each incoming track
         self.events: asyncio.Queue = asyncio.Queue()
@@ -59,10 +71,9 @@ class Client:
         first = self.pc.addTransceiver(self.mic, direction="sendrecv")
         second = self.pc.addTransceiver("audio", direction="recvonly")
         await self.pc.setLocalDescription(await self.pc.createOffer())
-        self.ws = await websockets.connect(URL, max_size=20_000_000)
+        self.ws = await websockets.connect(URL, max_size=20_000_000, additional_headers=self.headers)
         await self.ws.send(json.dumps({
-            "type": "offer", "sdp": self.pc.localDescription.sdp,
-            "client_id": str(uuid.uuid4()), **self.args}))
+            "type": "offer", "sdp": self.pc.localDescription.sdp, **self.args}))
         answer = json.loads(await self.ws.recv())
         assert answer["type"] == "answer", answer
         await self.pc.setRemoteDescription(RTCSessionDescription(answer["sdp"], "answer"))
@@ -109,7 +120,7 @@ def voice(text, lang):
 
 
 async def solo():
-    client = Client("solo", "en", "hi")
+    client = Client(sign_in("solo", "en")[1], mode="solo", speak="en", hear="hi")
     await client.connect()
     await asyncio.sleep(1)
     await client.capture(True)
@@ -138,43 +149,49 @@ async def solo():
     await client.close()
 
 
-async def room():
-    a = Client("room", "en", "en", room="TEST42")
-    b = Client("room", "ta", "ta", room="TEST42")
-    await a.connect()
-    await b.connect()
-    assert (await b.until("peer"))["connected"]
+async def expect(line, kind):
+    async with asyncio.timeout(20):
+        while True:
+            message = json.loads(await line.recv())
+            if message["type"] == kind:
+                return message
 
-    third = Client("room", "hi", "hi", room="TEST42")
-    try:
-        await third.connect()
-        raise AssertionError("a third person was let in")
-    except AssertionError as exc:
-        assert "two people" in str(exc), exc
-    await third.pc.close()
 
-    await a.capture(True)
-    a.mic.speak(voice("Where is the railway station?", "en"))
-    heard = await b.until("result")
-    mine = await a.until("result")
-    await asyncio.sleep(4)
-    print("room en->ta:", heard["text"], "->", heard["translation"])
-    print(f"   B heard original {b.loud[0]:.1f}s + translated {b.loud[1]:.1f}s; "
-          f"A got translated {a.loud[1]:.1f}s")
-    assert heard["target"] == "ta" and heard["audio"]
-    assert mine["mine"] and not mine["audio"]
-    assert b.loud[0] > 0.8 and b.loud[1] > 0.8 and a.loud[1] == 0
+async def call():
+    (_, asha), (ravi_id, ravi) = sign_in("asha", "en"), sign_in("ravi", "ta")
+    url = URL + "/line"
+    async with websockets.connect(url, additional_headers=asha) as la, \
+            websockets.connect(url, additional_headers=ravi) as lr:
+        await la.send(json.dumps({"type": "call", "to": ravi_id}))
+        call_id = (await expect(lr, "incoming"))["call_id"]
+        await lr.send(json.dumps({"type": "accept", "call_id": call_id}))
+        await expect(la, "connected")
+        a = Client(asha, mode="call", call_id=call_id)
+        b = Client(ravi, mode="call", call_id=call_id)
+        await a.connect()
+        await b.connect()
 
-    await a.close()
-    while (await b.until("peer"))["connected"]:
-        pass
-    print("   B was told that A left")
-    await b.close()
+        await a.capture(True)
+        a.mic.speak(voice("Where is the railway station?", "en"))
+        heard = await b.until("result")
+        mine = await a.until("result")
+        await asyncio.sleep(4)
+        print("call en->ta:", heard["text"], "->", heard["translation"])
+        print(f"   B heard original {b.loud[0]:.1f}s + translated {b.loud[1]:.1f}s; "
+              f"A got translated {a.loud[1]:.1f}s")
+        assert heard["target"] == "ta" and heard["audio"]
+        assert mine["mine"] and not mine["audio"]
+        assert b.loud[0] > 0.8 and b.loud[1] > 0.8 and a.loud[1] == 0
+
+        await la.send(json.dumps({"type": "hangup", "call_id": call_id}))
+        assert (await expect(lr, "ended"))["reason"] == "hangup"
+        await a.close()
+        await b.close()
 
 
 async def main():
     await solo()
-    await room()
+    await call()
     print("PASS")
 
 
