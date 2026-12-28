@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, main, models
+from app import config, main, models, voice
 from app.pipeline import Job, Pipeline
 from app.rtc import Endpointer, OutgoingAudio
 from app.store import Store
@@ -395,3 +395,100 @@ def test_socket_room_gives_the_listener_both_paths(client):
         assert heard["target"] == "ta" and heard["audio"] and len(original) == 10
         mine, echoed = until(a, "result")
         assert mine["mine"] and not mine["audio"] and not echoed
+
+
+# ---------- my voice ----------
+
+def recording(seconds):
+    tone = 0.2 * np.sin(np.linspace(0, 2000 * seconds, int(16000 * seconds))).astype(np.float32)
+    return models.wav_bytes(np.concatenate([QUIET, tone, QUIET]))
+
+
+def upload(client, data, **over):
+    query = {"client_id": CLIENT, "language": "te", "consent": "true", **over}
+    return client.post("/api/voice", params=query, content=data, headers={"content-type": "audio/wav"})
+
+
+@pytest.fixture
+def reads_sample(client, monkeypatch):
+    voice.remove(CLIENT)
+    main.recent.clear()
+    monkeypatch.setattr(main.app.state.pipeline.asr, "transcribe",
+                        lambda audio, language: (voice.SAMPLES[language], 0.9))
+    yield client
+    voice.remove(CLIENT)
+
+
+def test_voice_sample_is_saved_checked_and_removed(reads_sample):
+    client = reads_sample
+    assert upload(client, recording(5)).json() == {"saved": True}
+    assert client.get("/api/voice", params={"client_id": CLIENT}).json()["saved"]
+    assert not client.delete("/api/voice", params={"client_id": CLIENT}).json()["saved"]
+    assert voice.get(CLIENT) is None
+
+
+@pytest.mark.parametrize("data, over, status", [
+    (recording(5), {"consent": "false"}, 400),
+    (recording(5), {"language": "en"}, 400),
+    (recording(1), {}, 400),        # too short
+    (recording(14), {}, 400),       # too long
+    (b"\0" * 100, {}, 400),         # not audio
+    (b"\0" * 2_000_001, {}, 413),
+])
+def test_bad_voice_samples_are_refused(reads_sample, data, over, status):
+    assert upload(reads_sample, data, **over).status_code == status
+    assert voice.get(CLIENT) is None
+
+
+def test_reading_something_else_is_refused(reads_sample, monkeypatch):
+    monkeypatch.setattr(main.app.state.pipeline.asr, "transcribe", lambda a, l: ("వేరే మాటలు", 0.9))
+    assert upload(reads_sample, recording(5)).status_code == 400
+
+
+def test_own_voice_is_used_only_for_indic_targets_and_falls_back(client, monkeypatch):
+    def translate(target):
+        return client.post("/api/translate", json={
+            "text": "hello", "source": "ta", "target": target, "client_id": CLIENT}).json()
+
+    main.recent.clear()
+    voice.put(CLIENT, b"sample", "words")
+    monkeypatch.setattr(voice, "clone", lambda text, sample, words: b"CLONED")
+    assert translate("hi")["voice"] == "own"
+    assert translate("en")["voice"] == "standard"
+
+    def refuse(*args):
+        raise RuntimeError("quota")
+
+    monkeypatch.setattr(voice, "clone", refuse)
+    result = translate("hi")
+    assert result["voice"] == "standard" and result["audio"] and "standard voice" in result["warning"]
+    voice.remove(CLIENT)
+
+
+def test_cloned_audio_is_converted_to_mp3():
+    mp3 = voice._to_mp3(recording(2))
+    assert len(models.decode_audio(mp3, 16000)) > 16000
+
+
+def test_clone_follows_the_service_protocol(monkeypatch):
+    import httpx
+
+    wav, seen = recording(2), []
+
+    def answer(request):
+        path = request.url.path
+        seen.append(path.removeprefix("/gradio_api"))
+        if path.endswith("/upload"):
+            return httpx.Response(200, json=["/tmp/sample.wav"])
+        if path.endswith("/call/synthesize_speech"):
+            return httpx.Response(200, json={"event_id": "abc"})
+        if path.endswith("/abc"):
+            return httpx.Response(200, text='event: heartbeat\ndata: null\n\n'
+                                  'event: complete\ndata: [{"path": "/tmp/out.wav"}]\n\n')
+        return httpx.Response(200, content=wav)
+
+    real = httpx.Client
+    monkeypatch.setattr(voice.httpx, "Client",
+                        lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+    assert len(models.decode_audio(voice.clone("text", wav, "words"), 16000)) > 16000
+    assert seen == ["/upload", "/call/synthesize_speech", "/call/synthesize_speech/abc", "/file=/tmp/out.wav"]

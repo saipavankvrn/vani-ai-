@@ -47,6 +47,17 @@ extra account is needed. Add a TURN relay (the `TURN_` variables) if you want re
 
 Run one instance only: conversation rooms are held in memory.
 
+## Use my own voice (optional)
+
+Open **Use my own voice** on the page, tick the consent box and read the sentence shown in Telugu,
+Hindi or Tamil. For two hours, translations into those three languages are spoken in a copy of your
+voice. English keeps the standard voice.
+
+This uses the free [IndicF5 demo](https://huggingface.co/spaces/ai4bharat/IndicF5), which allows
+only about 2 minutes of GPU time a day without an account and 5 with a free one. That is a few
+sentences. When it runs out the app says so and uses the standard voice. To get the larger limit,
+create a read token on Hugging Face and set `HF_TOKEN` (in `.env`, and in Render's Environment page).
+
 ## Free-plan limits
 
 Groq's free plan is small (about 10 requests a minute and 100 a day per model; check your
@@ -90,12 +101,15 @@ especially from cloud servers.
 - **WebRTC ends at the server, not browser to browser**, because the server adds the translated
   track. The original voice is forwarded unprocessed (re-encoded with Opus on the way).
 - **Where WebRTC is blocked, audio goes over a WebSocket instead**, which the paper does not do.
+- **"Use my own voice" is an addition.** The paper only uses gTTS.
 - **The paper's latency and accuracy figures are not reproduced.**
 
 ## Privacy
 
 Audio is sent to Groq for recognition and text to Groq, Google (voice) and MyMemory (backup). The database keeps text,
-language, confidence, timings and your 1-5 rating, never audio. There are no user accounts:
+language, confidence, timings and your 1-5 rating, never audio. If you use your own voice, the
+sample and the translated text go to Hugging Face, and the sample stays in the server's memory for
+up to two hours. There are no user accounts:
 anyone who has the address of a hosted copy can use it and spend your quota.
 
 ## Tests

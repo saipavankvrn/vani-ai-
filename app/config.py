@@ -40,6 +40,9 @@ MAX_UTTERANCE_MS = 20_000
 MIN_SPEECH_RMS = 0.008
 
 MAX_TEXT_CHARS = 2000
+# Optional "My voice": IndicF5's free public demo. A free Hugging Face token raises the daily limit.
+VOICE_URL = "https://ai4bharat-indicf5.hf.space/gradio_api"
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 # Not needed on localhost. A hosted copy usually needs STUN and a TURN relay.
 STUN_URL = os.getenv("STUN_URL", "").strip()
 TURN_URL = os.getenv("TURN_URL", "").strip()          # comma separated

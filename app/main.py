@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config
+from . import config, models, voice
 from .pipeline import Job, Pipeline
 from .rtc import Participant, Room, ice_servers
 from .store import Store
@@ -78,6 +78,7 @@ async def status():
         "database": app.state.store.backend,
         "ice_servers": ice_servers(),
         "threshold": config.CONFIDENCE_THRESHOLD,
+        "voice_samples": voice.SAMPLES,
         "languages": {k: {"name": v["name"], "native": v["native"]}
                       for k, v in config.LANGUAGES.items()},
     }
@@ -112,6 +113,47 @@ async def translate_text(body: TextRequest, request: Request):
     if result["type"] == "error":
         return JSONResponse({"detail": result["message"]}, status_code=500)
     return result
+
+
+@app.post("/api/voice")
+async def save_voice(request: Request, client_id: str, language: str, consent: bool = False):
+    """The body is the recording itself. A non-simple content type keeps other sites out (CORS)."""
+    _check_client(client_id)
+    if too_many(request):
+        raise HTTPException(429, "Too many requests. Wait a minute and try again.")
+    if not consent:
+        raise HTTPException(400, "Tick the box to agree before recording your voice.")
+    if language not in voice.SAMPLES:
+        raise HTTPException(400, "Read the sample in Hindi, Telugu or Tamil.")
+    if not request.headers.get("content-type", "").startswith("audio/"):
+        raise HTTPException(415, "Send an audio recording.")
+    recording = bytearray()
+    async for chunk in request.stream():
+        recording += chunk
+        if len(recording) > voice.MAX_UPLOAD:
+            raise HTTPException(413, "That recording is too large.")
+    try:
+        sample, speech = await asyncio.to_thread(voice.prepare, bytes(recording))
+        heard, _ = await asyncio.to_thread(app.state.pipeline.asr.transcribe, speech, language)
+    except models.ServiceError as exc:
+        raise HTTPException(400, str(exc))
+    if not voice.matches(heard, voice.SAMPLES[language]):
+        raise HTTPException(400, "That did not sound like the sentence shown. Read it again, clearly.")
+    voice.put(client_id, sample, voice.SAMPLES[language])
+    return {"saved": True}
+
+
+@app.get("/api/voice")
+async def has_voice(client_id: str):
+    _check_client(client_id)
+    return {"saved": voice.get(client_id) is not None}
+
+
+@app.delete("/api/voice")
+async def forget_voice(client_id: str):
+    _check_client(client_id)
+    voice.remove(client_id)
+    return {"saved": False}
 
 
 @app.get("/api/history")

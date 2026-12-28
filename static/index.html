@@ -49,6 +49,21 @@
       <p id="room-status">Share the same code with the other person, then both join.</p>
     </section>
 
+    <details class="voice" id="voice">
+      <summary>Use my own voice <span id="voice-state" class="hint">Off</span></summary>
+      <p class="hint">Hindi, Telugu and Tamil translations can be spoken in a copy of your voice. English stays in the standard voice. The free service allows only a few sentences a day.</p>
+      <label class="voice-language">Read in
+        <select id="voice-language"></select>
+      </label>
+      <p id="voice-sample" class="passage"></p>
+      <label class="check"><input type="checkbox" id="voice-consent"> <span>This is my own voice. Send this sample to Hugging Face to copy it.</span></label>
+      <div class="voice-actions">
+        <button id="voice-record" type="button" class="button" disabled>Record the sentence</button>
+        <button id="voice-remove" type="button" class="button quiet" hidden>Remove my voice</button>
+      </div>
+      <p id="voice-message" class="hint" role="status"></p>
+    </details>
+
     <div id="workspace" class="workspace" role="tabpanel">
       <section class="pane input-pane">
         <div id="speech-input">
@@ -113,7 +128,7 @@
     </section>
   </main>
 
-  <footer>Speech and text are sent to Groq, Google (voice) and MyMemory (backup translation) to be processed.</footer>
+  <footer>Speech and text are sent to Groq, Google (voice) and MyMemory (backup translation) to be processed. If you use your own voice, your sample and the translated text also go to Hugging Face.</footer>
 
   <script src="/static/passages.js"></script>
   <script src="/static/app.js"></script>

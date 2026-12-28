@@ -9,7 +9,7 @@ from typing import Awaitable, Callable
 
 import numpy as np
 
-from . import config, models
+from . import config, models, voice
 
 log = logging.getLogger("pipeline")
 QUEUE_SIZE = 8
@@ -26,6 +26,7 @@ class Job:
     text: str = ""                              # text input, or the transcript
     mode: str = "speech"
     client_id: str = ""
+    voice_id: str = ""                          # whose voice to use, if not client_id
     utterance_id: str = ""
     play: Callable[[bytes], None] | None = None          # translated WebRTC track
     clarify: Callable[[bytes, dict], Awaitable[None]] | None = None  # back to the speaker
@@ -163,12 +164,22 @@ class Pipeline:
 
     async def _tts_stage(self, job: Job) -> None:
         start = time.perf_counter()
-        audio, warning = b"", job.warning
-        try:
-            audio = await self._run("tts", models.synthesize, job.translation, job.target)
-        except Exception:
-            log.warning("gTTS failed", exc_info=True)
-            warning = f"{warning} Audio could not be generated.".strip()
+        audio, warning, spoken_as = b"", job.warning, "standard"
+        saved = voice.get(job.voice_id or job.client_id) if job.target in voice.SAMPLES else None
+        if saved:
+            try:
+                audio = await self._run("tts", voice.clone, job.translation, *saved)
+                spoken_as = "own"
+            except Exception as exc:
+                log.warning("Voice cloning failed: %s", exc)
+                warning = (f"{warning} Your own voice is not available right now (free daily limit "
+                           "or busy service), so this is the standard voice.").strip()
+        if not audio:
+            try:
+                audio = await self._run("tts", models.synthesize, job.translation, job.target)
+            except Exception:
+                log.warning("gTTS failed", exc_info=True)
+                warning = f"{warning} Audio could not be generated.".strip()
         job.timings["tts_ms"] = _ms(start)
         job.timings["total_ms"] = _ms(job.started)
         if audio and job.play:
@@ -203,6 +214,7 @@ class Pipeline:
                 "timings": job.timings,
                 "audio": base64.b64encode(audio).decode() if audio else "",
                 "warning": warning,
+                "voice": spoken_as,
             },
         )
 

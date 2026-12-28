@@ -15,6 +15,9 @@ let ready = false;
 let pendingJobs = 0;
 let socketOnly = false; // set once WebRTC has failed to connect on this page
 const voiceQueue = [];  // fallback: translated clips waiting to be played
+let voiceSamples = {};
+let voiceSaved = false;
+let recorder = null;    // recording the voice sample
 
 let storedId = null;
 try { storedId = localStorage.getItem("vaani-client"); } catch { /* storage blocked */ }
@@ -61,6 +64,7 @@ async function checkStatus() {
     const status = await api("/api/status");
     if (!Object.keys(languages).length) fillLanguages(status.languages);
     ready = status.ready;
+    if (!Object.keys(voiceSamples).length) fillVoice(status.voice_samples || {});
     iceServers = status.ice_servers || [];
     if (status.error) {
       badge.dataset.state = "error";
@@ -99,6 +103,7 @@ function updateControls() {
   $("mic").disabled = !ready || (mode === "room" && !joined);
   $("translate").disabled = !ready || !$("text").value.trim() || $("translate").dataset.busy === "1";
   $("room-join").disabled = !ready;
+  $("voice-record").disabled = !recorder && (!ready || !$("voice-consent").checked || $("voice-record").dataset.busy === "1");
 }
 
 function showPassage() {
@@ -216,6 +221,7 @@ function handleEvent(event) {
       break;
     case "result":
       renderResult(event);
+      if (voiceSaved && event.voice === "standard") checkVoice(); // the server may have restarted
       if (link && !link.pc && event.audio && !event.mine) queueVoice(event.audio);
       jobFinished();
       loadHistory();
@@ -515,6 +521,79 @@ async function toggleMic() {
   updateControls();
 }
 
+// ---------- my voice ----------
+
+function fillVoice(samples) {
+  voiceSamples = samples;
+  const select = $("voice-language");
+  for (const code of Object.keys(samples)) select.add(new Option(languages[code].name, code));
+  showVoiceSample();
+  checkVoice();
+}
+
+function showVoiceSample() {
+  const code = $("voice-language").value;
+  $("voice-sample").textContent = voiceSamples[code] || "";
+  $("voice-sample").lang = code;
+}
+
+function setVoiceSaved(saved) {
+  voiceSaved = saved;
+  $("voice-state").textContent = saved ? "On" : "Off";
+  $("voice-remove").hidden = !saved;
+}
+
+async function checkVoice() {
+  try {
+    setVoiceSaved((await api(`/api/voice?client_id=${encodeURIComponent(clientId)}`)).saved);
+  } catch { /* the status badge already reports server problems */ }
+}
+
+async function recordVoice() {
+  if (recorder) return recorder.stop();
+  const message = $("voice-message");
+  disconnect(); // one use of the microphone at a time
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch {
+    message.textContent = "Microphone access was blocked or no microphone was found.";
+    return;
+  }
+  const chunks = [];
+  const active = new MediaRecorder(stream);
+  recorder = active;
+  active.ondataavailable = (e) => chunks.push(e.data);
+  active.onstop = async () => {
+    clearTimeout(limit);
+    recorder = null;
+    stream.getTracks().forEach((track) => track.stop());
+    const button = $("voice-record");
+    button.textContent = "Record the sentence";
+    button.dataset.busy = "1";
+    updateControls();
+    message.textContent = "Checking the recording…";
+    try {
+      const query = new URLSearchParams({ client_id: clientId, language: $("voice-language").value, consent: "true" });
+      await api(`/api/voice?${query}`, {
+        method: "POST",
+        headers: { "Content-Type": active.mimeType || "audio/webm" },
+        body: new Blob(chunks, { type: active.mimeType }),
+      });
+      setVoiceSaved(true);
+      message.textContent = "Saved for two hours. Now translate into Hindi, Telugu or Tamil.";
+    } catch (error) {
+      message.textContent = error.message;
+    }
+    delete button.dataset.busy;
+    updateControls();
+  };
+  active.start();
+  const limit = setTimeout(() => active.stop(), 14000);
+  $("voice-record").textContent = "Stop recording";
+  message.textContent = "Recording. Read the sentence, then press Stop.";
+}
+
 // ---------- history ----------
 
 async function loadHistory() {
@@ -577,6 +656,18 @@ function askClear(asking) {
 // ---------- events ----------
 
 $("mic").onclick = toggleMic;
+$("voice-language").onchange = showVoiceSample;
+$("voice-consent").onchange = updateControls;
+$("voice-record").onclick = recordVoice;
+$("voice-remove").onclick = async () => {
+  try {
+    await api(`/api/voice?client_id=${encodeURIComponent(clientId)}`, { method: "DELETE" });
+    setVoiceSaved(false);
+    $("voice-message").textContent = "Your voice sample was removed.";
+  } catch (error) {
+    $("voice-message").textContent = error.message;
+  }
+};
 translatedAudio.onended = () => { voiceQueue.shift(); playNextVoice(); };
 $("play-original").onchange = (e) => { originalAudio.muted = !e.target.checked; };
 $("next-passage").onclick = () => { passageIndex += 1; showPassage(); };

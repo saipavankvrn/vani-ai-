@@ -61,6 +61,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .room-bar input { width: 10rem; text-transform: uppercase; letter-spacing: .12em; }
 .room-bar p { margin: 0 0 8px; color: var(--muted); font-size: .875rem; flex: 1 1 16rem; }
 
+.voice { padding-bottom: 18px; }
+.voice summary { cursor: pointer; font-weight: 600; color: var(--brand); }
+.voice summary .hint { margin-left: 8px; font-weight: 400; }
+.voice-language { justify-items: start; margin-bottom: 12px; }
+.voice-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
 .pane { padding: 22px; min-width: 0; }
 .input-pane { border-right: 1px solid var(--line); }

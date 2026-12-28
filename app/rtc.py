@@ -282,6 +282,7 @@ class Participant:
                 audio=utterance,
                 mode="speech" if self.solo else "conversation",
                 client_id=listener.client_id,
+                voice_id=self.client_id,  # the speaker's voice, saved history stays the listener's
                 utterance_id=utterance_id,
             ))
 
