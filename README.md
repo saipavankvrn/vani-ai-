@@ -15,8 +15,9 @@ sign-in emails all come from free hosted services.
 3. Share your 8-digit ID, or type someone's ID and press **Call**. They need to have Vaani open.
 4. Talk, and pause after each sentence. Both sides see captions in both languages.
 
-Headphones give the clearest sound. Both microphones stay open while translations play; the
-browser cancels the echo and the server drops any sentence that is only your own playback.
+Without headphones you take turns: a translation waits until you finish your sentence, and your
+microphone is off while it plays, so the app never hears itself. Press **Headphones** to talk at
+any time. A sentence that was not clear is mentioned on screen only, never spoken.
 
 **Translate** lets you try it alone by speaking or typing, **History** keeps what you heard with a
 1 to 5 rating, and **You** changes your name, language and voice.

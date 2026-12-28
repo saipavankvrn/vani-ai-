@@ -30,9 +30,8 @@ class Job:
     gender: str = "female"                      # the speaker's, so the translation matches
     utterance_id: str = ""
     context: list = field(default_factory=list)  # earlier sentences: (who, text)
-    is_echo: Callable[[str], bool] | None = None  # did the microphone only hear our own playback?
     play: Callable[[bytes], None] | None = None          # translated WebRTC track
-    clarify: Callable[[bytes, dict], Awaitable[None]] | None = None  # back to the speaker
+    clarify: Callable[[dict], Awaitable[None]] | None = None  # back to the speaker
     started: float = field(default_factory=time.perf_counter)
     timings: dict = field(default_factory=dict)
     confidence: float | None = None
@@ -111,18 +110,13 @@ class Pipeline:
         start = time.perf_counter()
         job.text, job.confidence = await self._run("asr", self.asr.transcribe, job.audio, job.source)
         job.timings["asr_ms"] = _ms(start)
-        echo = bool(job.text and job.is_echo and job.is_echo(job.text))
         if job.audio is not None:  # what happened to each sentence, never the words
             outcome = ("nothing recognised" if not job.text else
-                       "echo of our playback" if echo else
                        "asked to repeat" if job.confidence < config.CONFIDENCE_THRESHOLD else "translating")
             log.info("sentence %s %s>%s %.1fs confidence=%.2f: %s", job.mode, job.source, job.target,
                      len(job.audio) / config.SAMPLE_RATE, job.confidence or 0, outcome)
         if not job.text:
             await self._finish(job, {"type": "no_speech"})
-            return
-        if echo:
-            await self._finish(job, {"type": "echo"})
             return
         if job.confidence < config.CONFIDENCE_THRESHOLD:
             await self._clarify(job)
@@ -140,6 +134,7 @@ class Pipeline:
         await self.mt_q.put(job)
 
     async def _clarify(self, job: Job) -> None:
+        """Ask on screen only. A spoken prompt gets picked up by the microphone and repeats for ever."""
         event = {
             "type": "clarify",
             "id": job.utterance_id,
@@ -147,13 +142,8 @@ class Pipeline:
             "confidence": round(job.confidence, 3),
             "message": config.CLARIFY[job.source],
         }
-        audio = b""
-        try:
-            audio = await self._run("tts", models.synthesize, event["message"], job.source)
-        except Exception:
-            log.warning("Could not speak the clarification prompt", exc_info=True)
         if job.clarify:
-            await job.clarify(audio, event)
+            await job.clarify(event)
         if job.done and not job.done.done():
             job.done.set_result(event)
 

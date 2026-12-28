@@ -150,7 +150,7 @@ def run_job(tmp_path, monkeypatch, confidence):
         async def emit(event):
             events.append(event)
 
-        async def clarify(audio, event):
+        async def clarify(event):
             clarified.append(event)
 
         done = await pipeline.submit(Job(
@@ -737,41 +737,6 @@ def participant(**kw):
     return Participant(nothing, None, CLIENT, "en", "hi", False, send_bytes=nothing, **kw)
 
 
-def test_hearing_our_own_playback_is_recognised_as_echo():
-    async def run():
-        me = participant()
-        me.heard.append((time.monotonic(), "letsmeetatthelibrarytomorrow"))
-        assert me.is_echo("Let's meet at the library tomorrow.")
-        assert me.is_echo("meet at the library tomorrow")
-        assert not me.is_echo("No, I cannot come on Friday evening.")
-        assert not me.is_echo("Yes, okay")  # short replies are never dropped
-        me.heard[0] = (time.monotonic() - 60, me.heard[0][1])
-        assert not me.is_echo("Let's meet at the library tomorrow.")
-
-    asyncio.run(run())
-
-
-def test_an_echoed_sentence_is_not_translated_back(tmp_path, monkeypatch):
-    monkeypatch.setattr(models, "Translator", FakeMT)
-    monkeypatch.setattr(models, "SpeechRecognizer", lambda: FakeASR(0.9))
-
-    async def run():
-        pipeline = Pipeline(Store(url="", sqlite_path=tmp_path / "e.db"))
-        await pipeline.start()
-        events = []
-
-        async def emit(event):
-            events.append(event["type"])
-
-        done = await pipeline.submit(Job(source="en", target="ta", emit=emit, audio=LOUD,
-                                         is_echo=lambda text: True, utterance_id="u"))
-        await asyncio.wait_for(done, 5)
-        await pipeline.stop()
-        assert events == ["echo"]
-
-    asyncio.run(run())
-
-
 def test_the_translator_is_told_it_is_noisy_speech_and_given_context(monkeypatch):
     sent = []
     monkeypatch.setattr(config, "GROQ_API_KEY", "test-key")
@@ -784,28 +749,25 @@ def test_the_translator_is_told_it_is_noisy_speech_and_given_context(monkeypatch
     assert "speech recognition" not in sent[1][0]["content"] and sent[1][1]["content"] == "<text>typed</text>"
 
 
-@pytest.mark.parametrize("playing, checked", [(False, False), (True, True)])
-def test_only_speech_over_our_own_playback_can_be_dropped_as_echo(playing, checked):
+def test_the_client_is_told_while_you_are_speaking():
     async def run():
-        jobs = []
+        sent = []
 
         class Recorder:
             async def submit(self, job):
-                jobs.append(job)
+                sent.append("job")
+
+        async def send(event):
+            if event["type"] == "hearing":
+                sent.append(event["on"])
 
         async def nothing(*args):
             pass
 
-        room = Room()
-        me, other = (Participant(nothing, Recorder(), CLIENT, "en", "en", False, send_bytes=nothing)
-                     for _ in range(2))
-        for person in (me, other):
-            person.room = room
-            room.members.append(person)
-        me.set_playing(playing)
+        me = Participant(send, Recorder(), CLIENT, "en", "hi", True, send_bytes=nothing)
         await me.set_capturing(True)
-        for chunk in [LOUD] * 10 + [QUIET] * 10:
+        for chunk in [QUIET] * 5 + [LOUD] * 10 + [QUIET] * 10:
             await me.receive_audio((chunk * 32767).astype("<i2").tobytes())
-        assert [job.is_echo is not None for job in jobs] == [checked]
+        assert sent[0] is True and sent[1] is False and sent[2] == "job" and len(sent) == 3
 
     asyncio.run(run())

@@ -84,7 +84,8 @@ async function toggleMic() {
         media.original.muted = !$("play-original").checked;
       }
       // Without headphones a playing translation would be recorded again, so wait for Stop.
-      media.hold = !$("play-original").checked;
+      media.headphones = $("play-original").checked;
+      media.hold = !media.headphones;
       media.setCapturing(true);
       setTalking(true);
       progress("Listening…");
@@ -102,7 +103,7 @@ function finished() {
 }
 
 function handle(event) {
-  if (event.type === "echo") return finished();
+  if (event.type === "playback") return;
   if (event.type === "processing") {
     pending += 1;
     notice("");
@@ -223,6 +224,8 @@ $("swap").onclick = () => {
 $("play-original").onchange = (e) => {
   if (!media) return;
   media.original.muted = !e.target.checked;
+  media.headphones = e.target.checked;
+  media.applyMic();
   if (e.target.checked) media.release();
   else media.hold = talking;
 };

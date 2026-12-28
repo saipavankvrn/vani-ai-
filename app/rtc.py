@@ -12,11 +12,9 @@ forwarded as PCM, and the translated voice arrives as MP3 inside the result mess
 import asyncio
 import base64
 import collections
-import difflib
 import fractions
 import logging
 import time
-import unicodedata
 import uuid
 
 import av
@@ -46,13 +44,6 @@ OUT_RATE = 48_000
 OUT_SAMPLES = 960  # 20 ms
 CHUNK_SAMPLES = config.SAMPLE_RATE * config.CHUNK_MS // 1000
 MAX_PACKET = config.SAMPLE_RATE * 2  # one second of 16-bit audio
-ECHO_SECONDS = 25
-PLAYBACK_TAIL = 1.0  # seconds; a room keeps ringing briefly after a clip ends
-
-
-def _plain(text: str) -> str:
-    """Letters, vowel signs and digits only, for comparing two wordings."""
-    return "".join(c for c in text.lower() if unicodedata.category(c)[0] in "LMN")
 
 
 class OutgoingAudio(MediaStreamTrack):
@@ -170,11 +161,8 @@ class Participant:
         self.voice_pref = voice_pref  # "male", "female" or "auto"
         self.gender = "female" if voice_pref == "auto" else voice_pref
         self._guesses: collections.deque = collections.deque(maxlen=5)
-        self.heard: collections.deque = collections.deque(maxlen=8)   # (time, text) played to me
         self.turns: collections.deque = collections.deque(maxlen=4)   # for practice context
-        self.playing = False          # socket clients say when a translation is on their speaker
-        self.playing_until = 0.0
-        self._over_playback = False   # did the sentence being recorded overlap that?
+        self.hearing = False   # is a sentence being spoken right now?
         self.capturing = False
         self.endpointer = Endpointer()
         self._tasks: list[asyncio.Task] = []
@@ -208,33 +196,6 @@ class Participant:
         self.pc.addTrack(self.translated)  # m-line 1
         await self.pc.setLocalDescription(await self.pc.createAnswer())
         return self.pc.localDescription.sdp
-
-    def is_echo(self, text: str) -> bool:
-        """True if my microphone picked up the translation my own device just played."""
-        said = _plain(text)
-        if len(said) < 12:  # short replies such as "yes, okay" are often repeated on purpose
-            return False
-        for when, played in self.heard:
-            if time.monotonic() - when > ECHO_SECONDS:
-                continue
-            match = difflib.SequenceMatcher(None, said, played, autojunk=False)
-            same = sum(block.size for block in match.get_matching_blocks() if block.size >= 4)
-            if same >= 0.7 * len(said):
-                return True
-        return False
-
-    def set_playing(self, on: bool) -> None:
-        if self.playing and not on:
-            self.playing_until = time.monotonic()
-        self.playing = on
-
-    def _playback_heard(self) -> bool:
-        """A translation is coming out of this device, or did so a moment ago."""
-        return self.playing or time.monotonic() < self.playing_until + PLAYBACK_TAIL
-
-    def _take_overlap(self) -> bool:
-        over, self._over_playback = self._over_playback, False
-        return over
 
     def listeners(self) -> list["Participant"]:
         if self.solo:
@@ -295,30 +256,32 @@ class Participant:
         while len(self._pending) >= CHUNK_SAMPLES:
             chunk, self._pending = self._pending[:CHUNK_SAMPLES], self._pending[CHUNK_SAMPLES:]
             if self.capturing:
-                playing = self._playback_heard()
                 utterance = self.endpointer.feed(chunk)
-                self._over_playback |= playing
+                await self._set_hearing(self.endpointer.speech_ms >= config.MIN_SPEECH_MS)
                 if utterance is not None:
-                    await self.translate(utterance, self._take_overlap())
-                elif not self.endpointer.chunks:
-                    self._over_playback = playing
+                    await self.translate(utterance)
 
     def play_translated(self, audio: bytes) -> None:
         """WebRTC only; socket clients play the MP3 carried in the message."""
         if self.pc and audio:
             samples = models.decode_audio(audio, OUT_RATE)
             self.translated.push(samples)
-            self.playing_until = max(self.playing_until, time.monotonic()) + len(samples) / OUT_RATE
 
     async def set_capturing(self, on: bool) -> None:
         was, self.capturing = self.capturing, on
         if was and not on:
             utterance = self.endpointer.flush()
-            over = self._take_overlap()
+            await self._set_hearing(False)
             if utterance is not None:
-                await self.translate(utterance, over)
+                await self.translate(utterance)
             else:
                 await self.send({"type": "idle"})
+
+    async def _set_hearing(self, on: bool) -> None:
+        """Tell the client when you are mid-sentence, so it holds translations until you finish."""
+        if on != self.hearing:
+            self.hearing = on
+            await self.send({"type": "hearing", "on": on})
 
     def _detect_gender(self, utterance: np.ndarray) -> None:
         guess = models.voice_gender(utterance)
@@ -327,7 +290,7 @@ class Participant:
         if self._guesses:  # majority of recent sentences, so the voice does not flip about
             self.gender = max(("female", "male"), key=self._guesses.count)
 
-    async def translate(self, utterance: np.ndarray, over_playback: bool = False) -> None:
+    async def translate(self, utterance: np.ndarray) -> None:
         listeners = self.listeners()
         if not listeners:
             await self.send({"type": "notice", "message": "The other person is not connected yet."})
@@ -344,17 +307,11 @@ class Participant:
             async def emit(event, listener=listener, turns=turns):
                 if event["type"] == "transcript":
                     turns.append((self.client_id, event["text"]))
-                if event["type"] == "translation" and not self.solo:
-                    listener.heard.append((time.monotonic(), _plain(event["translation"])))
                 await listener.send(event)
                 if listener is not self:  # the speaker sees what was understood
                     await self.send({**event, "audio": "", "record_id": None, "mine": True})
 
-            async def clarify(audio, event):
-                self.heard.append((time.monotonic(), _plain(event["message"])))
-                self.play_translated(audio)
-                if audio and not self.pc:
-                    event = {**event, "audio": base64.b64encode(audio).decode()}
+            async def clarify(event):
                 await self.send(event)
 
             def play(audio, listener=listener):
@@ -371,7 +328,6 @@ class Participant:
                 mode="speech" if self.solo else "call",
                 gender=self.gender,
                 context=context,
-                is_echo=self.is_echo if over_playback and not self.solo else None,
                 client_id=listener.client_id,
                 voice_id=self.client_id,  # the speaker's voice, saved history stays the listener's
                 utterance_id=utterance_id,

@@ -145,7 +145,8 @@ async function connect() {
   const hello = same
     ? `You both chose ${languageName(state.me.language)}, so you hear each other directly.`
     : `${current.peer.name} hears you in ${languageName(current.peer.language)}. You hear them in ${languageName(state.me.language)}.`;
-  $("captions").append(el("li", "hello", `${hello} Say one full sentence, then pause. Headphones give the clearest sound.`));
+  $("captions").append(el("li", "hello", `${hello} Say a sentence, then pause. Take turns, or switch on Headphones to talk at any time.`));
+  keepAwake();
 }
 
 function handle(event) {
@@ -157,9 +158,9 @@ function handle(event) {
     if (event.type === "result" && event.mine) idle();
     if (event.type === "result" && event.warning && !event.mine) $("call-notice").textContent = event.warning;
   } else if (event.type === "clarify") {
-    $("call-notice").textContent = `${event.message} (Heard “${event.heard}”.)`;
+    $("call-notice").textContent = "That last sentence was not clear, so it was not sent. Please say it again.";
     idle();
-  } else if (event.type === "no_speech" || event.type === "idle" || event.type === "echo") {
+  } else if (event.type === "no_speech" || event.type === "idle" || event.type === "playback") {
     idle();
   } else if (event.type === "notice" || event.type === "error") {
     $("call-notice").textContent = event.message;
@@ -168,7 +169,10 @@ function handle(event) {
 }
 
 function idle() {
-  setStatus(call.media?.muted ? "You are muted" : "Speak now. Pause after each sentence.", false);
+  const { media } = call;
+  const waiting = media?.speaking && !media.headphones;
+  setStatus(waiting ? "Playing the translation. Speak when it ends."
+    : media?.muted ? "You are muted" : "Speak now. Pause after each sentence.", waiting);
 }
 
 function caption(event) {
@@ -234,6 +238,7 @@ function finish(reason) {
   call = null;
   stopRinging();
   clearInterval(ended.timer);
+  wakeLock?.release().catch(() => {});
   ended.media?.close();
   ended.stream?.getTracks().forEach((track) => track.stop());
   const close = () => {
@@ -253,9 +258,18 @@ function reset() {
   $("captions").replaceChildren();
   $("call-notice").textContent = "";
   $("call-timer").textContent = "";
-  for (const id of ["mute", "original"]) $(id).setAttribute("aria-pressed", "false");
+  for (const id of ["mute", "original", "headphones"]) $(id).setAttribute("aria-pressed", "false");
   $("original").disabled = false;
 }
+
+// A long call must not stop because the phone's screen switched off.
+let wakeLock = null;
+async function keepAwake() {
+  wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && call?.phase === "active") keepAwake();
+});
 
 // ---------- ringing ----------
 
@@ -313,9 +327,30 @@ $("mute").onclick = () => {
   send({ type: "mute", call_id: call.id, on: media.muted });
   idle();
 };
+function toggle(id, on) {
+  $(id).setAttribute("aria-pressed", String(on));
+}
 $("original").onclick = () => {
-  if (!call?.media) return;
+  const media = call?.media;
+  if (!media) return;
   const on = $("original").getAttribute("aria-pressed") !== "true";
-  $("original").setAttribute("aria-pressed", String(on));
-  call.media.original.muted = !on;
+  if (on && !media.headphones) {
+    $("call-notice").textContent = "Switch on Headphones first, then you can hear their real voice too.";
+    return;
+  }
+  toggle("original", on);
+  media.original.muted = !on;
+};
+$("headphones").onclick = () => {
+  const media = call?.media;
+  if (!media) return;
+  media.headphones = $("headphones").getAttribute("aria-pressed") !== "true";
+  toggle("headphones", media.headphones);
+  if (!media.headphones && !$("original").disabled) {
+    toggle("original", false);
+    media.original.muted = true;
+  }
+  media.applyMic();
+  media.playNext();
+  idle();
 };

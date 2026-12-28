@@ -460,8 +460,6 @@ async def media_socket(ws: WebSocket):
                 await send({"type": "answer", "sdp": answer} if me.pc else {"type": "joined"})
             elif kind == "capture" and me:
                 await me.set_capturing(bool(message.get("on")))
-            elif kind == "playing" and me:
-                me.set_playing(bool(message.get("on")))
     except WebSocketDisconnect:
         pass
     finally:
