@@ -39,11 +39,11 @@ The `Dockerfile` runs on any container host (for example Render's free web servi
 | `GROQ_API_KEY` | your Groq key |
 | `DATABASE_URL` | your Neon string |
 | `STUN_URL` | `stun:stun.l.google.com:19302` |
-| `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` | from a free TURN service (Metered, or Cloudflare Realtime) |
+| `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` | optional, from a TURN service |
 
-**The TURN relay matters.** Live speech travels over WebRTC, which needs UDP. Many hosts,
-free ones especially, do not accept incoming UDP, so audio has to go through a TURN relay.
-Without it the Type tab works but Speak may not connect. This has not been tried on a real host.
+**Live speech on a host.** WebRTC needs UDP, which many free hosts block. When it cannot connect,
+the app sends the audio over the web connection (WebSocket) instead and says so on screen. No
+extra account is needed. Add a TURN relay (the `TURN_` variables) if you want real WebRTC there.
 
 Run one instance only: conversation rooms are held in memory.
 
@@ -89,6 +89,7 @@ especially from cloud servers.
   syllable. Chunks are collected until a 0.7 s pause (20 s maximum).
 - **WebRTC ends at the server, not browser to browser**, because the server adds the translated
   track. The original voice is forwarded unprocessed (re-encoded with Opus on the way).
+- **Where WebRTC is blocked, audio goes over a WebSocket instead**, which the paper does not do.
 - **The paper's latency and accuracy figures are not reproduced.**
 
 ## Privacy

@@ -1,5 +1,6 @@
 """Fast tests that need no model downloads: python -m pytest tests/test_units.py"""
 import asyncio
+import json
 
 import numpy as np
 import pytest
@@ -340,3 +341,57 @@ def test_backup_quota_message_is_not_shown_as_a_translation(monkeypatch):
 def test_punctuation_only_is_not_speech():
     assert models.score_segments([segment(-0.4, text=" .")]) == ("", 0.0)
     assert models.score_segments([segment(-0.4, text="నీరు.")])[0] == "నీరు."
+
+
+# ---------- fallback: audio over the WebSocket ----------
+
+def pcm(chunk):
+    return (chunk * 32767).astype("<i2").tobytes()
+
+
+def join(ws, **over):
+    ws.send_json({"type": "join", "mode": "solo", "speak": "en", "hear": "hi",
+                  "client_id": CLIENT, **over})
+    assert ws.receive_json()["type"] == "joined"
+
+
+def until(ws, kind):
+    """Return (the first message of this type, the binary packets seen before it)."""
+    audio = []
+    while True:
+        packet = ws.receive()
+        if packet.get("bytes"):
+            audio.append(packet["bytes"])
+            continue
+        message = json.loads(packet["text"])
+        if message["type"] == kind:
+            return message, audio
+
+
+def test_socket_audio_is_echoed_and_translated(client):
+    with client.websocket_connect("/ws") as ws:
+        join(ws)
+        ws.send_json({"type": "capture", "on": True})
+        ws.send_bytes(b"odd")  # malformed packets are ignored
+        ws.send_bytes(b"\0\0" * 20000)  # as are oversized ones
+        for _ in range(10):
+            ws.send_bytes(pcm(LOUD))
+        ws.send_json({"type": "capture", "on": False})
+        result, audio = until(ws, "result")
+        assert result["translation"] == "[hi] hello there" and result["audio"]
+        assert audio == [pcm(LOUD)] * 10  # original path: byte for byte
+
+
+def test_socket_room_gives_the_listener_both_paths(client):
+    room = {"mode": "room", "room": "SOCK1"}
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        join(a, hear="en", **room)
+        join(b, speak="ta", hear="ta", client_id="test-client-0002", **room)
+        a.send_json({"type": "capture", "on": True})
+        for _ in range(10):
+            a.send_bytes(pcm(LOUD))
+        a.send_json({"type": "capture", "on": False})
+        heard, original = until(b, "result")
+        assert heard["target"] == "ta" and heard["audio"] and len(original) == 10
+        mine, echoed = until(a, "result")
+        assert mine["mine"] and not mine["audio"] and not echoed

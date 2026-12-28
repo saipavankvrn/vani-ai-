@@ -165,18 +165,29 @@ async def signaling(ws: WebSocket):
         async with lock:
             await ws.send_text(json.dumps(message, ensure_ascii=False))
 
+    async def send_bytes(data: bytes) -> None:
+        async with lock:
+            await ws.send_bytes(data)
+
     me: Participant | None = None
     room_code = ""
     try:
         while True:
+            packet = await ws.receive()
+            if packet["type"] == "websocket.disconnect":
+                break
+            if packet.get("bytes") is not None:  # fallback audio
+                if me:
+                    await me.receive_audio(packet["bytes"])
+                continue
             try:
-                message = json.loads(await ws.receive_text())
+                message = json.loads(packet.get("text") or "")
                 kind = message["type"]
             except (ValueError, KeyError, TypeError):
                 await send({"type": "error", "message": "Malformed message."})
                 continue
 
-            if kind == "offer" and me is None:
+            if kind in ("offer", "join") and me is None:  # join: no WebRTC
                 speak, hear = message.get("speak"), message.get("hear")
                 mode = message.get("mode")
                 client_id = str(message.get("client_id", ""))
@@ -199,9 +210,10 @@ async def signaling(ws: WebSocket):
                 if problem:
                     await send({"type": "error", "message": problem, "fatal": True})
                     continue
-                me = Participant(send, app.state.pipeline, client_id, speak, hear, mode == "solo")
+                me = Participant(send, app.state.pipeline, client_id, speak, hear, mode == "solo",
+                                 send_bytes=send_bytes if kind == "join" else None)
                 try:
-                    answer = await me.answer(str(message.get("sdp", "")))
+                    answer = await me.answer(str(message.get("sdp", ""))) if me.pc else ""
                 except Exception:
                     log.exception("Bad offer")
                     await me.close()
@@ -211,7 +223,7 @@ async def signaling(ws: WebSocket):
                 if mode == "room":
                     me.room = rooms.setdefault(room_code, Room())
                     me.room.members.append(me)
-                await send({"type": "answer", "sdp": answer})
+                await send({"type": "answer", "sdp": answer} if me.pc else {"type": "joined"})
                 if me.room:
                     await me.room.announce()
             elif kind == "capture" and me:
@@ -220,13 +232,13 @@ async def signaling(ws: WebSocket):
         pass
     finally:
         if me:
-            await me.close()
             if me.room:
                 me.room.members.remove(me)
                 if me.room.members:
                     await me.room.announce()
                 else:
                     rooms.pop(room_code, None)
+            await me.close()
 
 
 app.mount("/static", StaticFiles(directory=config.ROOT / "static"), name="static")

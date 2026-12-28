@@ -4,8 +4,13 @@ Each browser holds ONE peer connection to this server with two incoming audio tr
   track 0  original voice    - forwarded frame by frame, never enters the models
   track 1  translated voice  - gTTS output of the cascaded pipeline
 The speaker's microphone is also tapped in 100 ms chunks for the translated path.
+
+Fallback: where WebRTC cannot connect (a host without UDP and no TURN relay), the same two
+paths run over the signaling WebSocket. The browser sends 16 kHz PCM, the original voice is
+forwarded as PCM, and the translated voice arrives as MP3 inside the result message.
 """
 import asyncio
+import base64
 import collections
 import fractions
 import logging
@@ -26,6 +31,7 @@ log = logging.getLogger("rtc")
 OUT_RATE = 48_000
 OUT_SAMPLES = 960  # 20 ms
 CHUNK_SAMPLES = config.SAMPLE_RATE * config.CHUNK_MS // 1000
+MAX_PACKET = config.SAMPLE_RATE * 2  # one second of 16-bit audio
 
 
 class OutgoingAudio(MediaStreamTrack):
@@ -123,8 +129,9 @@ def ice_servers() -> list[dict]:
 
 class Participant:
     def __init__(self, send, pipeline: Pipeline, client_id: str, speak: str, hear: str,
-                 solo: bool) -> None:
+                 solo: bool, send_bytes=None) -> None:
         self._send = send
+        self._send_bytes = send_bytes   # set only for socket (fallback) participants
         self.pipeline = pipeline
         self.client_id = client_id
         self.speak = speak      # language this person speaks
@@ -133,12 +140,17 @@ class Participant:
         self.room: "Room | None" = None
         self.capturing = False
         self.endpointer = Endpointer()
+        self._tasks: list[asyncio.Task] = []
+        self._closed = False
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._upsample = av.AudioResampler(format="s16", layout="mono", rate=OUT_RATE)
+        self.pc = None
+        if send_bytes:
+            return
         self.original = OutgoingAudio(max_buffer_ms=300)
         self.translated = OutgoingAudio()
         ice = [RTCIceServer(**server) for server in ice_servers()]
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ice))
-        self._tasks: list[asyncio.Task] = []
-        self._closed = False
 
         @self.pc.on("track")
         def on_track(track):
@@ -168,7 +180,6 @@ class Participant:
     async def _read(self, track) -> None:
         to_out = av.AudioResampler(format="s16", layout="mono", rate=OUT_RATE)
         to_asr = av.AudioResampler(format="s16", layout="mono", rate=config.SAMPLE_RATE)
-        pending = np.zeros(0, dtype=np.float32)
         while True:
             try:
                 frame = await track.recv()
@@ -179,16 +190,55 @@ class Participant:
             for out in to_out.resample(frame):
                 samples = out.to_ndarray()[0]
                 for listener in listeners:
-                    listener.original.push(samples)
-            # Translated path: tap 100 ms chunks while the user has the mic on.
+                    if listener.pc:
+                        listener.original.push(samples)
             for out in to_asr.resample(frame):
-                pending = np.concatenate([pending, out.to_ndarray()[0].astype(np.float32) / 32768])
-            while len(pending) >= CHUNK_SAMPLES:
-                chunk, pending = pending[:CHUNK_SAMPLES], pending[CHUNK_SAMPLES:]
-                if self.capturing:
-                    utterance = self.endpointer.feed(chunk)
-                    if utterance is not None:
-                        await self.translate(utterance)
+                samples = out.to_ndarray()[0]
+                for listener in listeners:
+                    if not listener.pc:
+                        await listener.send_original(samples.astype("<i2").tobytes())
+                await self._tap(samples)
+
+    async def receive_audio(self, data: bytes) -> None:
+        """Fallback input: 16 kHz mono 16-bit little-endian PCM from the socket."""
+        if self.pc or not data or len(data) % 2 or len(data) > MAX_PACKET:
+            return
+        samples = np.frombuffer(data, dtype="<i2").astype(np.int16)
+        frame = None
+        for listener in self.listeners():
+            if not listener.pc:
+                await listener.send_original(data)
+                continue
+            if frame is None:  # resample once for any WebRTC listeners
+                source = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")
+                source.sample_rate = config.SAMPLE_RATE
+                frame = [f.to_ndarray()[0] for f in self._upsample.resample(source)]
+            for part in frame:
+                listener.original.push(part)
+        await self._tap(samples)
+
+    async def send_original(self, data: bytes) -> None:
+        if self._closed:
+            return
+        try:
+            await self._send_bytes(data)
+        except Exception:
+            log.debug("Could not send audio", exc_info=True)
+
+    async def _tap(self, samples: np.ndarray) -> None:
+        """Translated path: cut 100 ms chunks while the user has the mic on."""
+        self._pending = np.concatenate([self._pending, samples.astype(np.float32) / 32768])
+        while len(self._pending) >= CHUNK_SAMPLES:
+            chunk, self._pending = self._pending[:CHUNK_SAMPLES], self._pending[CHUNK_SAMPLES:]
+            if self.capturing:
+                utterance = self.endpointer.feed(chunk)
+                if utterance is not None:
+                    await self.translate(utterance)
+
+    def play_translated(self, audio: bytes) -> None:
+        """WebRTC only; socket clients play the MP3 carried in the message."""
+        if self.pc and audio:
+            self.translated.push(models.decode_audio(audio, OUT_RATE))
 
     async def set_capturing(self, on: bool) -> None:
         was, self.capturing = self.capturing, on
@@ -214,12 +264,13 @@ class Participant:
                     await self.send({**event, "audio": "", "record_id": None, "mine": True})
 
             async def clarify(audio, event):
-                if audio:
-                    self.translated.push(models.decode_audio(audio, OUT_RATE))
+                self.play_translated(audio)
+                if audio and not self.pc:
+                    event = {**event, "audio": base64.b64encode(audio).decode()}
                 await self.send(event)
 
             def play(audio, listener=listener):
-                listener.translated.push(models.decode_audio(audio, OUT_RATE))
+                listener.play_translated(audio)
 
             await self.send({"type": "processing", "id": utterance_id})
             await self.pipeline.submit(Job(
@@ -240,7 +291,8 @@ class Participant:
         self._closed = True
         for task in self._tasks:
             task.cancel()
-        await self.pc.close()
+        if self.pc:
+            await self.pc.close()
 
 
 class Room:

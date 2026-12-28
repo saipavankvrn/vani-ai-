@@ -13,6 +13,8 @@ let talking = false;
 let joined = false;
 let ready = false;
 let pendingJobs = 0;
+let socketOnly = false; // set once WebRTC has failed to connect on this page
+const voiceQueue = [];  // fallback: translated clips waiting to be played
 
 let storedId = null;
 try { storedId = localStorage.getItem("vaani-client"); } catch { /* storage blocked */ }
@@ -214,10 +216,12 @@ function handleEvent(event) {
       break;
     case "result":
       renderResult(event);
+      if (link && !link.pc && event.audio && !event.mine) queueVoice(event.audio);
       jobFinished();
       loadHistory();
       break;
     case "clarify":
+      if (event.audio) queueVoice(event.audio);
       showNotice(`${event.message} (Heard with ${Math.round(event.confidence * 100)}% confidence: “${event.heard}”)`);
       jobFinished();
       break;
@@ -250,7 +254,21 @@ function handleEvent(event) {
 
 // ---------- WebRTC ----------
 
+// WebRTC first; if it cannot connect, the same two paths go over the WebSocket.
 async function connect() {
+  if (!socketOnly) {
+    try {
+      return await openLink(false);
+    } catch (error) {
+      if (!error.webrtcFailed) throw error;
+      socketOnly = true;
+      await new Promise((resolve) => setTimeout(resolve, 500)); // let the server free the seat
+    }
+  }
+  return openLink(true);
+}
+
+async function openLink(useSocket) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("This browser cannot use the microphone here. Open the app at http://localhost:8000.");
   }
@@ -266,29 +284,33 @@ async function connect() {
   }
 
   const [mic] = stream.getAudioTracks();
-  const pc = new RTCPeerConnection({ iceServers });
+  const pc = useSocket ? null : new RTCPeerConnection({ iceServers });
   const current = { pc, stream, mic, ws: null, meter: null };
   link = current;
   try {
     mic.enabled = false;
-    const first = pc.addTransceiver(mic, { direction: "sendrecv", streams: [stream] });
-    const second = pc.addTransceiver("audio", { direction: "recvonly" });
-    await pc.setLocalDescription(await pc.createOffer());
-    await new Promise((resolve) => {
-      if (pc.iceGatheringState === "complete") return resolve();
-      const done = () => pc.iceGatheringState === "complete" && resolve();
-      pc.addEventListener("icegatheringstatechange", done);
-      setTimeout(resolve, 3000);
-    });
+    let first, second;
+    if (pc) {
+      first = pc.addTransceiver(mic, { direction: "sendrecv", streams: [stream] });
+      second = pc.addTransceiver("audio", { direction: "recvonly" });
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise((resolve) => {
+        if (pc.iceGatheringState === "complete") return resolve();
+        const done = () => pc.iceGatheringState === "complete" && resolve();
+        pc.addEventListener("icegatheringstatechange", done);
+        setTimeout(resolve, 3000);
+      });
+    }
 
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
     current.ws = ws;
+    ws.binaryType = "arraybuffer";
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("The server did not answer. Try again.")), 20000);
       const fail = (message) => { clearTimeout(timer); reject(new Error(message)); };
       ws.onopen = () => ws.send(JSON.stringify({
-        type: "offer",
-        sdp: pc.localDescription.sdp,
+        type: pc ? "offer" : "join",
+        sdp: pc?.localDescription.sdp,
         mode: mode === "room" ? "room" : "solo",
         room: $("room-code").value.trim(),
         speak: $("source").value,
@@ -304,6 +326,7 @@ async function connect() {
         }
       };
       ws.onmessage = async (message) => {
+        if (message.data instanceof ArrayBuffer) return playOriginal(current, message.data);
         const data = JSON.parse(message.data);
         if (data.type === "answer") {
           try {
@@ -313,6 +336,9 @@ async function connect() {
           } catch {
             fail("Could not set up audio.");
           }
+        } else if (data.type === "joined") {
+          clearTimeout(timer);
+          resolve();
         } else if (data.type === "error" && data.fatal) {
           fail(data.message);
         } else {
@@ -321,17 +347,82 @@ async function connect() {
       };
     });
 
-    // Track 0 is the untouched original voice, track 1 the translated voice.
-    originalAudio.srcObject = new MediaStream([first.receiver.track]);
-    translatedAudio.srcObject = new MediaStream([second.receiver.track]);
-    originalAudio.play().catch(() => {});
-    translatedAudio.play().catch(() => {});
+    if (pc) {
+      // Track 0 is the untouched original voice, track 1 the translated voice.
+      originalAudio.srcObject = new MediaStream([first.receiver.track]);
+      translatedAudio.srcObject = new MediaStream([second.receiver.track]);
+      originalAudio.play().catch(() => {});
+      translatedAudio.play().catch(() => {});
+      await waitForWebRTC(pc);
+    }
     startMeter(current);
+    if (useSocket) await startSocketAudio(current);
+    $("transport-note").hidden = !useSocket;
     return current;
   } catch (error) {
     disconnect();
     throw error;
   }
+}
+
+function waitForWebRTC(pc) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(Object.assign(new Error("WebRTC could not connect."), { webrtcFailed: true }));
+    const timer = setTimeout(fail, 8000);
+    const check = () => {
+      if (pc.connectionState === "connected") { clearTimeout(timer); resolve(); }
+      if (pc.connectionState === "failed") { clearTimeout(timer); fail(); }
+    };
+    pc.addEventListener("connectionstatechange", check);
+    check();
+  });
+}
+
+// ---------- fallback audio over the WebSocket ----------
+
+async function startSocketAudio(current) {
+  const context = current.audioContext;
+  await context.audioWorklet.addModule("/static/capture-worklet.js");
+  await context.resume();
+  const capture = new AudioWorkletNode(context, "pcm-capture", { numberOfOutputs: 0 });
+  capture.port.onmessage = ({ data }) => {
+    // Send only while the mic is on, and drop audio rather than queue it on a slow link.
+    if (current.mic.enabled && current.ws.readyState === WebSocket.OPEN && current.ws.bufferedAmount < 64000) {
+      current.ws.send(data);
+    }
+  };
+  context.createMediaStreamSource(current.stream).connect(capture);
+  current.playAt = 0;
+}
+
+function playOriginal(current, data) {
+  const context = current.audioContext;
+  if (!context || originalAudio.muted) return;
+  const pcm = new Int16Array(data);
+  const buffer = context.createBuffer(1, pcm.length, 16000);
+  buffer.getChannelData(0).set(Float32Array.from(pcm, (s) => s / 32768));
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  if (current.playAt < context.currentTime || current.playAt > context.currentTime + 0.5) {
+    current.playAt = context.currentTime + 0.1; // small playback buffer; stay live
+  }
+  source.start(current.playAt);
+  current.playAt += buffer.duration;
+}
+
+function queueVoice(base64) {
+  voiceQueue.push(`data:audio/mpeg;base64,${base64}`);
+  if (voiceQueue.length === 1) playNextVoice();
+}
+
+function playNextVoice() {
+  if (!voiceQueue.length) return;
+  translatedAudio.src = voiceQueue[0];
+  translatedAudio.play().catch(() => {
+    voiceQueue.length = 0;
+    showNotice("Press play under the translation to hear it.");
+  });
 }
 
 function disconnect() {
@@ -349,9 +440,12 @@ function disconnect() {
     cancelAnimationFrame(current.meter);
     current.audioContext?.close();
     current.ws?.close();
-    current.pc.close();
+    current.pc?.close();
     current.stream.getTracks().forEach((track) => track.stop());
     translatedAudio.srcObject = originalAudio.srcObject = null;
+    translatedAudio.removeAttribute("src");
+    voiceQueue.length = 0;
+    $("transport-note").hidden = true;
   }
   updateControls();
 }
@@ -483,6 +577,7 @@ function askClear(asking) {
 // ---------- events ----------
 
 $("mic").onclick = toggleMic;
+translatedAudio.onended = () => { voiceQueue.shift(); playNextVoice(); };
 $("play-original").onchange = (e) => { originalAudio.muted = !e.target.checked; };
 $("next-passage").onclick = () => { passageIndex += 1; showPassage(); };
 $("use-passage").onclick = () => {
