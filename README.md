@@ -79,21 +79,29 @@ hours, your words are translated into those three languages in a copy of your vo
 free [IndicF5 demo](https://huggingface.co/spaces/ai4bharat/IndicF5), which allows only about 2
 minutes of GPU time a day without an account and 5 with a free one (`HF_TOKEN`): a few sentences.
 
-## Free-plan limits
+## Who does what, and the free limits
 
-Check your account's limits page at Groq. A new free account can be as low as **100 requests a day
-per model**. Each spoken sentence is one recognition request (two Whisper models, so about 200 a
-day) and one translation request (three language models, about 300 a day), after which
-translation falls back to MyMemory (about 5,000 characters a day). The limits refill gradually over
-24 hours. Do not spend them on testing just before a demonstration. Each browser address is also
-limited to 20 requests a minute (`RATE_LIMIT_PER_MINUTE`).
+**Recognising speech.** In Chrome and Edge the browser's own recognition is used. It is free with no
+daily limit, and the browser sends the audio to its maker (Google for Chrome, Microsoft for Edge)
+to turn it into text. Browsers without it (and same-language calls on Android) use Whisper on Groq.
+
+**Translating.** Groq's open models, then, when their daily limit is used up, the translator built
+into desktop Chrome, then MyMemory (about 5,000 characters a day). A new free Groq account can be
+as low as **100 requests a day per model**, so three models give about **300 translated sentences a
+day**, roughly one hour of turn-taking conversation on phones. Check your account's limits page, and
+do not spend them on testing just before a demonstration.
 
 ## Accuracy
 
-Measured on 8 real recordings per language from FLEURS (characters Whisper large-v3 got wrong):
-English 1%, Hindi 13%, Tamil 13%, **Telugu 32%**. Translation is told that it is reading imperfect
-speech recognition, which recovers some but not all of the meaning. Speak one full sentence, close
-to the microphone, then pause. This is a small sample, not a benchmark.
+Measured on 8 real recordings per language from FLEURS (share of characters recognised wrongly;
+lower is better). Small sample, not a benchmark.
+
+| Language | Chrome recognition | Whisper large-v3 |
+|---|---|---|
+| Telugu | 12% | 32% |
+| Tamil | 19% | 13% |
+| Hindi | 20% (one clip got nothing) | 13% |
+| English | 24% (at normal loudness) | 1% |
 
 Sign-in emails come from Neon Auth's shared sender (`auth@mail.myneon.app`), which is meant for
 testing and small projects and is rate-limited. Check the spam folder.
@@ -118,6 +126,9 @@ testing and small projects and is rate-limited. Check the spam folder.
 - **Translation does not use NLLB-200.** No free service hosts it. A language model on Groq
   (`openai/gpt-oss-120b`) does the translation, with MyMemory as backup. The paper's
   translation scores (spBLEU) therefore do not describe this app.
+- **Chrome and Edge recognise speech themselves.** The paper uses Whisper large-v3; its free daily
+  limit is too small for a real conversation and it is much weaker on Telugu, so it is now the
+  fallback. The browser's recogniser is not open source.
 - **Utterances, not single 100 ms chunks, go to Whisper.** A tenth of a second holds less than a
   syllable. Chunks are collected until a 0.7 s pause (20 s maximum).
 - **WebRTC ends at the server, not browser to browser**, because the server adds the translated

@@ -1,5 +1,6 @@
 // Start-up, sign-in, profile, the dialer and recent calls.
 import { dial, startLine } from "./call.js";
+import { prepareTranslator } from "./media.js";
 import { loadHistory, resetLanguages, setupTranslate, stopPractice } from "./translate.js";
 import { $, LETTERS, api, clock, el, groupId, languageName, openMic, state } from "./ui.js";
 
@@ -216,6 +217,7 @@ async function dialChanged() {
     if (mine !== lookup) return;
     $("dial-preview").textContent = `${person.name} · ${languageName(person.language)} · ${person.online ? "online" : "not online"}`;
     $("dial-call").disabled = false;
+    prepareTranslator(state.me.language, person.language); // typing counts as the needed click
   } catch (error) {
     if (mine === lookup) $("dial-message").textContent = digits === state.me.id ? "That is your own ID." : error.message;
   }

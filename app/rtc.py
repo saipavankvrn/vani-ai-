@@ -163,6 +163,8 @@ class Participant:
         self._guesses: collections.deque = collections.deque(maxlen=5)
         self.turns: collections.deque = collections.deque(maxlen=4)   # for practice context
         self.hearing = False   # is a sentence being spoken right now?
+        self.browser_asr = False   # the browser recognises speech; audio here is only passed on
+        self.voiced: collections.deque = collections.deque(maxlen=40)  # recent speech, for the voice
         self.capturing = False
         self.endpointer = Endpointer()
         self._tasks: list[asyncio.Task] = []
@@ -255,7 +257,10 @@ class Participant:
         self._pending = np.concatenate([self._pending, samples.astype(np.float32) / 32768])
         while len(self._pending) >= CHUNK_SAMPLES:
             chunk, self._pending = self._pending[:CHUNK_SAMPLES], self._pending[CHUNK_SAMPLES:]
-            if self.capturing:
+            if self.browser_asr:
+                if float(np.sqrt(np.mean(chunk**2))) > 0.01:
+                    self.voiced.append(chunk)
+            elif self.capturing:
                 utterance = self.endpointer.feed(chunk)
                 await self._set_hearing(self.endpointer.speech_ms >= config.MIN_SPEECH_MS)
                 if utterance is not None:
@@ -269,7 +274,7 @@ class Participant:
 
     async def set_capturing(self, on: bool) -> None:
         was, self.capturing = self.capturing, on
-        if was and not on:
+        if was and not on and not self.browser_asr:
             utterance = self.endpointer.flush()
             await self._set_hearing(False)
             if utterance is not None:
@@ -290,12 +295,23 @@ class Participant:
         if self._guesses:  # majority of recent sentences, so the voice does not flip about
             self.gender = max(("female", "male"), key=self._guesses.count)
 
-    async def translate(self, utterance: np.ndarray) -> None:
+    async def said(self, text: str, confidence: float, backup: str = "") -> None:
+        """A sentence the browser has already recognised. A confidence of 0 means it gave none."""
+        text = text.strip()[:config.MAX_TEXT_CHARS]
+        if not text:
+            return
+        utterance = np.concatenate(self.voiced) if self.voiced else None
+        self.voiced.clear()
+        await self.translate(utterance, text=text, confidence=confidence or None,
+                             backup=backup.strip()[:config.MAX_TEXT_CHARS])
+
+    async def translate(self, utterance: np.ndarray | None, text: str = "",
+                        confidence: float | None = None, backup: str = "") -> None:
         listeners = self.listeners()
         if not listeners:
             await self.send({"type": "notice", "message": "The other person is not connected yet."})
             return
-        if self.voice_pref == "auto":
+        if self.voice_pref == "auto" and utterance is not None:
             await asyncio.to_thread(self._detect_gender, utterance)
         for listener in listeners:
             utterance_id = uuid.uuid4().hex[:12]
@@ -324,7 +340,11 @@ class Participant:
                 emit=emit,
                 clarify=clarify,
                 play=play,
-                audio=utterance,
+                audio=None if text else utterance,
+                spoken=bool(text),
+                text=text,
+                confidence=confidence,
+                backup=backup,
                 mode="speech" if self.solo else "call",
                 gender=self.gender,
                 context=context,

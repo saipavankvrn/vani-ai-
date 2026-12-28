@@ -1,5 +1,5 @@
 // Ringing, answering and the call screen.
-import { Media } from "./media.js";
+import { Media, prepareTranslator } from "./media.js";
 import { $, LETTERS, clock, el, groupId, languageName, openMic, socketUrl, state } from "./ui.js";
 
 let line = null;       // the socket that keeps us reachable
@@ -96,6 +96,7 @@ async function accept() {
   stopRinging();
   const current = call;
   current.phase = "answering";
+  prepareTranslator(state.me.language, current.peer.language);
   $("incoming-controls").hidden = true;
   setStatus("Connecting…", true);
   try {
@@ -115,11 +116,13 @@ async function connect() {
   const current = call;
   stopRinging();
   current.phase = "connecting";
+  prepareTranslator(state.me.language, current.peer.language); // caller: works if already downloaded
   show();
   setStatus("Connecting…", true);
   try {
     const media = await Media.open({
       join: { mode: "call", call_id: current.id },
+      speech: { from: state.me.language, to: current.peer.language },
       stream: current.stream,
       onEvent: (event) => call === current && handle(event),
       onLost: () => call === current && hangUp("The audio connection was lost"),
@@ -145,7 +148,7 @@ async function connect() {
   const hello = same
     ? `You both chose ${languageName(state.me.language)}, so you hear each other directly.`
     : `${current.peer.name} hears you in ${languageName(current.peer.language)}. You hear them in ${languageName(state.me.language)}.`;
-  $("captions").append(el("li", "hello", `${hello} Say a sentence, then pause. Take turns, or switch on Headphones to talk at any time.`));
+  $("captions").append(el("li", "hello", `${hello} Say a sentence, then pause. Take turns, or switch on Headphones to talk at any time. Chrome and Edge send speech to their maker to write it down.`));
   keepAwake();
 }
 
@@ -160,6 +163,8 @@ function handle(event) {
   } else if (event.type === "clarify") {
     $("call-notice").textContent = "That last sentence was not clear, so it was not sent. Please say it again.";
     idle();
+  } else if (event.type === "interim") {
+    setStatus(`Hearing: …${event.text.slice(-30)}`, false);
   } else if (event.type === "no_speech" || event.type === "idle" || event.type === "playback") {
     idle();
   } else if (event.type === "notice" || event.type === "error") {

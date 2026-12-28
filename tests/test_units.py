@@ -131,7 +131,7 @@ class FakeASR:
 
 
 class FakeMT:
-    def translate(self, text, source, target, context=None, spoken=False):
+    def translate(self, text, source, target, context=None, spoken=False, fallback=""):
         return f"[{target}] {text}"
 
 
@@ -771,3 +771,72 @@ def test_the_client_is_told_while_you_are_speaking():
         assert sent[0] is True and sent[1] is False and sent[2] == "job" and len(sent) == 3
 
     asyncio.run(run())
+
+
+# ---------- speech recognised by the browser ----------
+
+@pytest.mark.parametrize("confidence,passes", [(0.0, True), (0.45, True), (0.95, True), (0.39, False)])
+def test_browser_sentences_use_their_own_confidence_rule(tmp_path, monkeypatch, confidence, passes):
+    monkeypatch.setattr(models, "Translator", FakeMT)
+    monkeypatch.setattr(models, "SpeechRecognizer", lambda: FakeASR(0.9))
+    monkeypatch.setattr(models, "neural_speech", lambda *a: b"mp3")
+
+    async def run():
+        pipeline = Pipeline(Store(url="", sqlite_path=tmp_path / "b.db"))
+        await pipeline.start()
+        events, clarified = [], []
+
+        async def send(event):
+            (clarified if event["type"] == "clarify" else events).append(event)
+
+        async def nothing(*args):
+            pass
+
+        me = Participant(send, pipeline, CLIENT, "en", "ta", True, send_bytes=nothing)
+        me.browser_asr = True
+        await me.said("  see you tomorrow  ", confidence)
+        for _ in range(200):
+            if clarified or any(e["type"] == "result" for e in events):
+                break
+            await asyncio.sleep(0.02)
+        await pipeline.stop()
+        return events, clarified
+
+    events, clarified = asyncio.run(run())
+    assert bool(clarified) is not passes
+    if passes:
+        assert [e["type"] for e in events] == ["processing", "transcript", "translation", "result"]
+        assert events[1]["text"] == "see you tomorrow"
+
+
+def test_audio_is_only_passed_on_when_the_browser_recognises(monkeypatch):
+    async def run():
+        jobs, relayed = [], []
+
+        class Recorder:
+            async def submit(self, job):
+                jobs.append(job)
+
+        async def relay(data):
+            relayed.append(data)
+
+        async def nothing(*args):
+            pass
+
+        me = Participant(nothing, Recorder(), CLIENT, "en", "hi", True, send_bytes=relay)
+        me.browser_asr = True
+        await me.set_capturing(True)
+        for chunk in [LOUD] * 10 + [QUIET] * 12:
+            await me.receive_audio((chunk * 32767).astype("<i2").tobytes())
+        await me.set_capturing(False)
+        assert not jobs and len(relayed) == 22 and len(me.voiced) == 10
+
+    asyncio.run(run())
+
+
+def test_the_devices_translation_is_used_when_ours_is_unavailable(monkeypatch):
+    monkeypatch.setattr(config, "GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(models.httpx, "post", lambda url, **kw: Reply(429))
+    monkeypatch.setattr(models.httpx, "get", lambda *a, **kw: pytest.fail("no web backup needed"))
+    translator = models.Translator()
+    assert translator.translate("hello", "en", "hi", fallback="नमस्ते") == "नमस्ते" and translator.used_backup

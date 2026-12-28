@@ -1,17 +1,42 @@
 // The audio connection: WebRTC with two tracks (original voice, translated voice), or the same
 // two paths over the WebSocket when WebRTC cannot connect.
+import { Recogniser, canRecognise } from "./recognise.js";
 import { openMic, socketUrl, state } from "./ui.js";
 
 let webrtcFailed = false; // remembered for this visit
+// Android cannot record the microphone and recognise speech at the same time.
+const oneMicUser = /Android/i.test(navigator.userAgent);
+const translators = new Map(); // "te>hi" -> the browser's own translator, where it has one
+
+// Call from a click: the browser may need to download the language the first time.
+export function prepareTranslator(source, target) {
+  const key = `${source}>${target}`;
+  if (!("Translator" in self) || source === target || translators.has(key)) return;
+  translators.set(key, null);
+  self.Translator.create({ sourceLanguage: source, targetLanguage: target })
+    .then((translator) => translators.set(key, translator))
+    .catch(() => translators.delete(key));
+}
 
 export class Media {
-  // join: {mode, speak, hear, call_id}
-  constructor({ join, stream, onEvent, onLost }) {
+  // join: {mode, speak, hear, call_id}; speech: {from, to} languages of what you say
+  constructor({ join, speech, stream, onEvent, onLost }) {
+    this.speech = speech;
     this.join = join;
     this.stream = stream;
     this.onEvent = onEvent;
     this.onLost = onLost;
     this.mic = stream?.getAudioTracks()[0];
+    // The browser's own recognition is used where it exists, except for a same-language call
+    // on Android, which needs the microphone for the voice itself.
+    const browser = speech && canRecognise() && !(oneMicUser && speech.from === speech.to);
+    this.recogniser = browser ? new Recogniser(speech.from, {
+      onSentence: (text, confidence) => this.sendSentence(text, confidence),
+      onHearing: (on) => { this.hearing = on; if (!on) this.playNext(); },
+      onInterim: (text) => this.onEvent({ type: "interim", text }),
+      onNothing: () => this.onEvent({ type: "idle" }),
+      onFail: () => this.useServerRecognition(),
+    }) : null;
     this.original = new Audio();
     this.translated = new Audio();
     this.original.muted = true;
@@ -37,7 +62,8 @@ export class Media {
 
   static async open(options) {
     const stream = options.stream || await openMic();
-    if (state.status.webrtc && !webrtcFailed) {
+    const browser = options.speech && canRecognise();
+    if (state.status.webrtc && !webrtcFailed && !browser) {
       const attempt = new Media({ ...options, stream });
       try {
         await attempt.connect(false);
@@ -83,6 +109,7 @@ export class Media {
       const fail = (message) => { clearTimeout(timer); reject(new Error(message)); };
       ws.onopen = () => ws.send(JSON.stringify({
         ...this.join, type: pc ? "offer" : "join", sdp: pc?.localDescription.sdp,
+        asr: this.recogniser ? "browser" : "server",
       }));
       ws.onerror = () => fail("Cannot reach Vaani.");
       ws.onclose = () => {
@@ -121,13 +148,52 @@ export class Media {
       await waitForWebRTC(pc);
       this.watchTranslated(second.receiver.track);
     } else {
-      await this.startSocketAudio();
+      this.playAt = 0;
+      if (this.recogniser && oneMicUser) this.releaseMic();
+      else await this.startSocketAudio();
     }
+    this.listenToLevel();
+    this.applyMic();
+    this.ready = true;
+  }
+
+  listenToLevel() {
+    if (!this.stream) return;
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 512;
     this.context.createMediaStreamSource(this.stream).connect(this.analyser);
-    this.applyMic();
-    this.ready = true;
+  }
+
+  releaseMic() {
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = this.mic = null;
+  }
+
+  async sendSentence(text, confidence) {
+    const translator = translators.get(`${this.speech.from}>${this.speech.to}`);
+    const backup = translator ? await translator.translate(text).catch(() => "") : "";
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "said", text, confidence, backup }));
+    }
+  }
+
+  // Recognition refused or keeps failing: send the audio to the server instead.
+  async useServerRecognition() {
+    this.recogniser = null;
+    try {
+      if (!this.stream) {
+        this.stream = await openMic();
+        this.mic = this.stream.getAudioTracks()[0];
+        await this.startSocketAudio();
+        this.listenToLevel();
+      }
+    } catch (error) {
+      return this.onEvent({ type: "notice", message: error.message });
+    }
+    if (this.closed) return this.releaseMic();
+    this.ws?.send(JSON.stringify({ type: "asr" }));
+    this.setCapturing(this.capturing);
+    this.onEvent({ type: "notice", message: "This browser cannot recognise speech here, so the server is doing it." });
   }
 
   receive(message) {
@@ -201,7 +267,13 @@ export class Media {
   }
 
   applyMic() {
-    if (this.mic) this.mic.enabled = this.capturing && !this.muted && (this.headphones || !this.speaking);
+    const deaf = this.speaking && !this.headphones; // a translation is on the loudspeaker
+    const on = this.capturing && !this.muted && !deaf;
+    if (this.mic) this.mic.enabled = on;
+    if (!this.recogniser || !this.ready) return;
+    if (on) this.recogniser.start();
+    else if (deaf) this.recogniser.abort(); // or it would write down the translation
+    else this.recogniser.stop();            // muted or finished: keep what was said
   }
 
   release() {
@@ -224,7 +296,6 @@ export class Media {
       if (this.capturing && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 64000) this.ws.send(data);
     };
     this.context.createMediaStreamSource(this.stream).connect(capture);
-    this.playAt = 0;
   }
 
   playOriginal(data) {
@@ -244,7 +315,7 @@ export class Media {
   }
 
   level() {
-    if (!this.analyser || !this.mic.enabled) return 0;
+    if (!this.analyser || !this.mic?.enabled) return 0;
     const samples = new Float32Array(this.analyser.fftSize);
     this.analyser.getFloatTimeDomainData(samples);
     return Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
@@ -252,6 +323,7 @@ export class Media {
 
   close({ keepStream = false } = {}) {
     this.closed = true;
+    this.recogniser?.abort();
     this.queue.length = 0;
     this.translated.onended = this.translated.onerror = this.translated.onpause = this.translated.onplaying = null;
     for (const timer of [this.waiting, this.watchdog, this.quietTimer]) clearTimeout(timer);

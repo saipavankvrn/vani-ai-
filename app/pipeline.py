@@ -29,6 +29,8 @@ class Job:
     voice_id: str = ""                          # whose voice to use, if not client_id
     gender: str = "female"                      # the speaker's, so the translation matches
     utterance_id: str = ""
+    spoken: bool = False                        # text is speech already recognised by the browser
+    backup: str = ""                            # the browser's own translation, if it has one
     context: list = field(default_factory=list)  # earlier sentences: (who, text)
     play: Callable[[bytes], None] | None = None          # translated WebRTC track
     clarify: Callable[[dict], Awaitable[None]] | None = None  # back to the speaker
@@ -82,7 +84,7 @@ class Pipeline:
     async def submit(self, job: Job) -> asyncio.Future:
         """Queue a job; a full queue makes the caller wait (back-pressure)."""
         job.done = asyncio.get_running_loop().create_future()
-        await (self.asr_q if job.audio is not None else self.mt_q).put(job)
+        await (self.asr_q if job.audio is not None or job.spoken else self.mt_q).put(job)
         return job.done
 
     async def _worker(self, queue: asyncio.Queue, stage) -> None:
@@ -107,18 +109,22 @@ class Pipeline:
             job.done.set_result(event)
 
     async def _asr_stage(self, job: Job) -> None:
-        start = time.perf_counter()
-        job.text, job.confidence = await self._run("asr", self.asr.transcribe, job.audio, job.source)
-        job.timings["asr_ms"] = _ms(start)
-        if job.audio is not None:  # what happened to each sentence, never the words
-            outcome = ("nothing recognised" if not job.text else
-                       "asked to repeat" if job.confidence < config.CONFIDENCE_THRESHOLD else "translating")
-            log.info("sentence %s %s>%s %.1fs confidence=%.2f: %s", job.mode, job.source, job.target,
-                     len(job.audio) / config.SAMPLE_RATE, job.confidence or 0, outcome)
+        threshold = config.BROWSER_CONFIDENCE_THRESHOLD
+        if job.audio is not None:
+            start = time.perf_counter()
+            job.text, job.confidence = await self._run("asr", self.asr.transcribe, job.audio, job.source)
+            job.timings["asr_ms"] = _ms(start)
+            threshold = config.CONFIDENCE_THRESHOLD
+        doubtful = job.confidence is not None and job.confidence < threshold
+        # What happened to each sentence, never the words.
+        log.info("sentence %s %s>%s by %s confidence=%s: %s", job.mode, job.source, job.target,
+                 "browser" if job.audio is None else "server",
+                 "-" if job.confidence is None else f"{job.confidence:.2f}",
+                 "nothing recognised" if not job.text else "asked to repeat" if doubtful else "translating")
         if not job.text:
             await self._finish(job, {"type": "no_speech"})
             return
-        if job.confidence < config.CONFIDENCE_THRESHOLD:
+        if doubtful:
             await self._clarify(job)
             return
         await job.emit(
@@ -126,7 +132,7 @@ class Pipeline:
                 "type": "transcript",
                 "id": job.utterance_id,
                 "text": job.text,
-                "confidence": round(job.confidence, 3),
+                "confidence": None if job.confidence is None else round(job.confidence, 3),
                 "source": job.source,
                 "target": job.target,
             }
@@ -150,7 +156,8 @@ class Pipeline:
     async def _mt_stage(self, job: Job) -> None:
         start = time.perf_counter()
         job.translation = await self._run("mt", self.mt.translate, job.text, job.source, job.target,
-                                          job.context, job.audio is not None)
+                                          job.context, job.audio is not None or job.spoken,
+                                          job.backup)
         job.timings["mt_ms"] = _ms(start)
         if getattr(self.mt, "used_backup", False):
             job.warning = "Translated by the backup service, which is less accurate. Check the text."

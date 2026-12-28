@@ -457,7 +457,16 @@ async def media_socket(ws: WebSocket):
                     # A retry after a failed WebRTC attempt replaces this user's old seat.
                     me.room.members[:] = [p for p in me.room.members if p.client_id != user["id"]]
                     me.room.members.append(me)
+                me.browser_asr = message.get("asr") == "browser"
                 await send({"type": "answer", "sdp": answer} if me.pc else {"type": "joined"})
+            elif kind == "said" and me:
+                try:
+                    confidence = min(max(float(message.get("confidence") or 0), 0.0), 1.0)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                await me.said(str(message.get("text") or ""), confidence, str(message.get("backup") or ""))
+            elif kind == "asr" and me:  # browser recognition stopped working: recognise here
+                me.browser_asr = False
             elif kind == "capture" and me:
                 await me.set_capturing(bool(message.get("on")))
     except WebSocketDisconnect:

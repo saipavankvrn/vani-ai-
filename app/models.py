@@ -114,7 +114,7 @@ class Translator:
     used_backup = False  # read by the pipeline's single MT worker
 
     def translate(self, text: str, source: str, target: str,
-                  context: list | None = None, spoken: bool = False) -> str:
+                  context: list | None = None, spoken: bool = False, fallback: str = "") -> str:
         text = text.strip()
         self.used_backup = False
         if not text or source == target:
@@ -123,6 +123,9 @@ class Translator:
             return self._llm(text, source, target, context, spoken)
         except ServiceError as exc:
             log.warning("Using the backup translator: %s", exc)
+        if fallback:  # translated on the user's own device, so it has no daily limit
+            self.used_backup = True
+            return fallback
         try:
             out = self._backup(text, source, target)
             self.used_backup = True

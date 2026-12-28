@@ -1,5 +1,5 @@
 // Trying a translation on your own (speak or type), and the saved history.
-import { Media } from "./media.js";
+import { Media, prepareTranslator } from "./media.js";
 import { $, api, el, languageName, state } from "./ui.js";
 
 let media = null;
@@ -73,11 +73,13 @@ async function toggleMic() {
     media?.setCapturing(false);
     media?.release(); // now play what was translated while you were speaking
   } else {
+    prepareTranslator($("source").value, $("target").value);
     try {
       if (!media) {
         progress("Connecting…");
         media = await Media.open({
           join: { mode: "solo", speak: $("source").value, hear: $("target").value },
+          speech: { from: $("source").value, to: $("target").value },
           onEvent: handle,
           onLost: () => { stopPractice(); notice("The connection was lost. Start again."); },
         });
@@ -104,6 +106,7 @@ function finished() {
 
 function handle(event) {
   if (event.type === "playback") return;
+  if (event.type === "interim") return progress(`Hearing: …${event.text.slice(-80)}`);
   if (event.type === "processing") {
     pending += 1;
     notice("");
@@ -150,7 +153,7 @@ function render(event) {
   if (event.type !== "result") return;
 
   const bits = [`${languageName(event.source)} to ${languageName(event.target)}`];
-  if (event.confidence !== null) bits.push(`heard with ${Math.round(event.confidence * 100)}% confidence`);
+  if (event.confidence != null) bits.push(`heard with ${Math.round(event.confidence * 100)}% confidence`);
   const t = event.timings;
   const stages = [["Recognise", t.asr_ms], ["Translate", t.mt_ms], ["Voice", t.tts_ms]];
   const sum = stages.reduce((total, [, ms]) => total + (ms || 0), 0) || 1;

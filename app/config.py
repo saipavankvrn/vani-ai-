@@ -29,6 +29,9 @@ GROQ_MT_MODELS = _list("GROQ_MT_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,o
 BACKUP_MT_URL = "https://api.mymemory.translated.net/get"
 
 CONFIDENCE_THRESHOLD = 0.62   # Sec. III-D, Eq. 1
+# Chrome's scores are not Whisper's: correct Tamil and Telugu sentences often score 0.64 to 0.70,
+# so only clearly doubtful ones are held back.
+BROWSER_CONFIDENCE_THRESHOLD = 0.4
 CHUNK_MS = 100                # Table II
 SAMPLE_RATE = 16_000          # Table II
 
