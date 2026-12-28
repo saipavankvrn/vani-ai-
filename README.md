@@ -72,12 +72,18 @@ through the open-source [edge-tts](https://github.com/rany2/edge-tts) library. T
 to use this way but are not open source, and the interface is unofficial. If it fails, gTTS speaks
 instead (female only) and the app says the male voice is unavailable.
 
-### A copy of my own voice (optional)
+### Male or female, and my own voice
 
-Under **You**, tick the consent box and read the sentence shown in Telugu, Hindi or Tamil. For two
-hours, your words are translated into those three languages in a copy of your voice. This uses the
-free [IndicF5 demo](https://huggingface.co/spaces/ai4bharat/IndicF5), which allows only about 2
-minutes of GPU time a day without an account and 5 with a free one (`HF_TOKEN`): a few sentences.
+With voice set to **Match my voice automatically**, a male speaker is translated into a male voice
+and a female speaker into a female one, judged from the pitch of their speech. Under **You**, you
+can also record one sentence in your language. It is kept with your account **until you remove it
+or record a new one**, and then decides male or female on every device. Android phones send no audio
+during a call, so there the recording (or choosing Male or Female) is needed.
+
+A Telugu, Hindi or Tamil recording is also used to speak those three languages in a **copy of your
+voice**, through the free [IndicF5 demo](https://huggingface.co/spaces/ai4bharat/IndicF5). It allows
+only about 2 minutes of GPU time a day without an account and 5 with a free one (`HF_TOKEN`): a few
+sentences, after which the matching standard voice is used. English is never copied.
 
 ## Who does what, and the free limits
 
@@ -142,7 +148,8 @@ testing and small projects and is rate-limited. Check the spam folder.
 
 Audio is sent to Groq for recognition; text goes to Groq (translation), Microsoft (voice) and, as
 backups, Google and MyMemory. The database keeps your email, name, language and voice choice, who
-called whom and for how long, and the text of translations with your ratings. It never keeps audio.
+called whom and for how long, and the text of translations with your ratings. The only audio it
+keeps is the voice sentence you choose to record, until you remove it.
 Other users see only your name, language and ID, never your email. Anyone with an email address can
 sign up to a hosted copy and use its free quota.
 

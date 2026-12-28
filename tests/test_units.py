@@ -617,24 +617,23 @@ def upload(client, data, **over):
 @pytest.fixture
 def reads_sample(client, monkeypatch):
     client.user, client.who = sign_in(client)
-    voice.remove(client.user["id"])
     monkeypatch.setattr(main.app.state.pipeline.asr, "transcribe",
                         lambda audio, language: (voice.SAMPLES[language], 0.9))
-    yield client
-    voice.remove(client.user["id"])
+    return client
 
 
 def test_voice_sample_is_saved_checked_and_removed(reads_sample):
     client = reads_sample
-    assert upload(client, recording(5)).json() == {"saved": True}
-    assert client.get("/api/voice", headers=client.who).json()["saved"]
+    saved = {"saved": True, "gender": "female", "language": "te"}
+    assert upload(client, recording(5)).json() == saved
+    assert client.get("/api/voice", headers=client.who).json() == saved
     assert not client.delete("/api/voice", headers=client.who).json()["saved"]
-    assert voice.get(client.user["id"]) is None
+    assert main.app.state.store.voice(client.user["id"]) is None
 
 
 @pytest.mark.parametrize("data, over, status", [
     (recording(5), {"consent": "false"}, 400),
-    (recording(5), {"language": "en"}, 400),
+    (recording(5), {"language": "fr"}, 400),
     (recording(1), {}, 400),        # too short
     (recording(14), {}, 400),       # too long
     (b"\0" * 100, {}, 400),         # not audio
@@ -642,7 +641,7 @@ def test_voice_sample_is_saved_checked_and_removed(reads_sample):
 ])
 def test_bad_voice_samples_are_refused(reads_sample, data, over, status):
     assert upload(reads_sample, data, **over).status_code == status
-    assert voice.get(reads_sample.user["id"]) is None
+    assert main.app.state.store.voice(reads_sample.user["id"]) is None
 
 
 def test_reading_something_else_is_refused(reads_sample, monkeypatch):
@@ -657,7 +656,7 @@ def test_own_voice_is_used_only_for_indic_targets_and_falls_back(client, monkeyp
         return client.post("/api/translate", headers=headers, json={
             "text": "hello", "source": "ta", "target": target}).json()
 
-    voice.put(user["id"], b"sample", "words")
+    main.app.state.store.save_voice(user["id"], b"sample", "words", "te", "female")
     monkeypatch.setattr(voice, "clone", lambda text, sample, words: b"CLONED")
     assert translate("hi")["voice"] == "own"
     assert translate("en")["voice"] == "standard"
@@ -668,7 +667,8 @@ def test_own_voice_is_used_only_for_indic_targets_and_falls_back(client, monkeyp
     monkeypatch.setattr(voice, "clone", refuse)
     result = translate("hi")
     assert result["voice"] == "standard" and result["audio"] and "standard voice" in result["warning"]
-    voice.remove(user["id"])
+    monkeypatch.setattr(voice, "clone", lambda *a: pytest.fail("do not retry straight away"))
+    assert translate("hi")["voice"] == "standard"
 
 
 def test_cloned_audio_is_converted_to_mp3():
@@ -840,3 +840,71 @@ def test_the_devices_translation_is_used_when_ours_is_unavailable(monkeypatch):
     monkeypatch.setattr(models.httpx, "get", lambda *a, **kw: pytest.fail("no web backup needed"))
     translator = models.Translator()
     assert translator.translate("hello", "en", "hi", fallback="नमस्ते") == "नमस्ते" and translator.used_backup
+
+
+# ---------- male or female, and the saved voice ----------
+
+def spoken(pitch, seconds=5, level=1.0):
+    return models.wav_bytes(np.concatenate([QUIET, level * buzz(pitch, seconds), QUIET]))
+
+
+def test_a_quiet_voice_is_still_recognised_as_male_or_female():
+    assert models.voice_gender(buzz(110) / 40) == "male"
+    assert models.voice_gender(buzz(220) / 40) == "female"
+
+
+def test_the_recording_survives_a_restart_until_removed_or_replaced(tmp_path):
+    path = tmp_path / "v.db"
+    Store(url="", sqlite_path=path).save_voice("11111111", b"first", "words", "te", "male")
+    again = Store(url="", sqlite_path=path)
+    assert again.voice("11111111") == {"language": "te", "words": "words", "gender": "male", "sample": b"first"}
+    again.save_voice("11111111", b"second", "more words", "hi", "female")
+    assert Store(url="", sqlite_path=path).voice("11111111")["sample"] == b"second"
+    again.delete_voice("11111111")
+    assert Store(url="", sqlite_path=path).voice("11111111") is None
+
+
+@pytest.mark.parametrize("pitch, gender", [(110, "male"), (220, "female")])
+def test_a_recorded_voice_decides_the_translation_voice(reads_sample, pitch, gender):
+    client = reads_sample
+    client.post("/api/me", headers=client.who, json={"name": "asha", "language": "en", "voice": "auto"})
+    assert upload(client, spoken(pitch), language="en").json()["gender"] == gender
+    result = client.post("/api/translate", headers=client.who,
+                         json={"text": "hello", "source": "en", "target": "hi"}).json()
+    assert result["gender"] == gender and base64.b64decode(result["audio"]) == f"{gender}-mp3".encode()
+
+
+def test_live_speech_decides_only_without_a_recording_or_a_choice():
+    async def nothing(*args):
+        pass
+
+    def person(pref, recorded=""):
+        return Participant(nothing, None, CLIENT, "en", "hi", True, send_bytes=nothing,
+                           voice_pref=pref, sample_gender=recorded)
+
+    assert (person("auto", "male").gender, person("auto", "male").detect) == ("male", False)
+    assert (person("female", "male").gender, person("female", "male").detect) == ("female", False)
+    assert person("auto").detect
+
+
+def test_a_phone_without_audio_is_told_how_to_get_the_right_voice():
+    async def run():
+        sent = []
+
+        class Recorder:
+            async def submit(self, job):
+                pass
+
+        async def send(event):
+            sent.append(event["type"])
+
+        async def nothing(*args):
+            pass
+
+        me = Participant(send, Recorder(), CLIENT, "en", "hi", True, send_bytes=nothing, voice_pref="auto")
+        me.browser_asr = True
+        await me.said("hello there", 0.9)
+        await me.said("hello again", 0.9)
+        assert sent.count("voice_hint") == 1
+
+    asyncio.run(run())

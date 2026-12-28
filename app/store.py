@@ -49,6 +49,12 @@ ACCOUNT_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS calls_callee ON calls (callee, started_at DESC)",
 )
 
+VOICE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS voices (
+    user_id TEXT PRIMARY KEY, language TEXT NOT NULL, words TEXT NOT NULL,
+    gender TEXT NOT NULL, sample {blob} NOT NULL, saved_at BIGINT NOT NULL)
+"""
+
 
 class Store:
     def __init__(self, url: str = config.DATABASE_URL, sqlite_path=None) -> None:
@@ -56,6 +62,7 @@ class Store:
         self.sqlite_path = str(sqlite_path or config.ROOT / "history.db")
         self.backend = "neon" if url else "sqlite"
         self._lock = threading.Lock()
+        self._voices: dict[str, dict | None] = {}  # saves fetching the sample for every sentence
         try:
             self._init()
         except Exception:
@@ -76,6 +83,7 @@ class Store:
         )
         for statement in ACCOUNT_SCHEMA:
             self._execute(statement)
+        self._execute(VOICE_SCHEMA.format(blob="BYTEA" if self.backend == "neon" else "BLOB"))
 
     # ---------- accounts ----------
 
@@ -111,6 +119,29 @@ class Store:
 
     def end_session(self, token_hash: str) -> None:
         self._execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    # ---------- recorded voices: kept until removed or replaced ----------
+
+    def save_voice(self, user_id: str, sample: bytes, words: str, language: str, gender: str) -> None:
+        self._execute(
+            "INSERT INTO voices (user_id, language, words, gender, sample, saved_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (user_id) DO UPDATE SET language = excluded.language, words = excluded.words, "
+            "gender = excluded.gender, sample = excluded.sample, saved_at = excluded.saved_at",
+            (user_id, language, words, gender, sample, int(time.time())))
+        self._voices.pop(user_id, None)
+
+    def voice(self, user_id: str) -> dict | None:
+        if user_id not in self._voices:
+            rows = self._execute(
+                "SELECT language, words, gender, sample FROM voices WHERE user_id = ?", (user_id,))
+            while len(self._voices) >= 50:
+                self._voices.pop(next(iter(self._voices)), None)
+            self._voices[user_id] = {**rows[0], "sample": bytes(rows[0]["sample"])} if rows else None
+        return self._voices[user_id]
+
+    def delete_voice(self, user_id: str) -> None:
+        self._execute("DELETE FROM voices WHERE user_id = ?", (user_id,))
+        self._voices.pop(user_id, None)
 
     # ---------- call log ----------
 

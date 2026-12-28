@@ -290,9 +290,25 @@ async function loadRecents() {
 
 let recorder = null;
 
-function setVoiceSaved(saved) {
-  $("voice-state").textContent = saved ? "On" : "Off";
-  $("voice-remove").hidden = !saved;
+let voiceSaved = false;
+
+function recordLabel() {
+  return voiceSaved ? "Record a new one" : "Record the sentence";
+}
+
+function setVoiceSaved(info) {
+  voiceSaved = info.saved;
+  $("voice-state").textContent = !info.saved ? "Off" : info.gender ? `Saved, ${info.gender}` : "Saved";
+  $("voice-remove").hidden = !info.saved;
+  $("voice-record").textContent = recordLabel();
+}
+
+function savedMessage({ gender, language }) {
+  const match = gender ? `Your translations now use a ${gender} voice when voice is set to automatic.`
+    : "It was not clear whether this is a male or female voice; choose one above, or record again.";
+  const copy = language === "en" ? "To have your voice copied, read the sentence in Telugu, Hindi or Tamil instead."
+    : "Hindi, Telugu and Tamil translations are spoken in a copy of it while the free daily limit lasts.";
+  return `Saved until you remove it or record a new one. ${match} ${copy}`;
 }
 
 function voiceControls(busy = false) {
@@ -309,7 +325,7 @@ function setupVoice() {
   };
   $("voice-language").onchange = showSample;
   showSample();
-  api("/api/voice").then((v) => setVoiceSaved(v.saved)).catch(() => {});
+  api("/api/voice").then(setVoiceSaved).catch(() => {});
 }
 
 async function recordVoice() {
@@ -331,20 +347,20 @@ async function recordVoice() {
     clearTimeout(limit);
     recorder = null;
     stream.getTracks().forEach((track) => track.stop());
-    $("voice-record").textContent = "Record the sentence";
+    $("voice-record").textContent = recordLabel();
     voiceControls(true);
     message.className = "message";
     message.textContent = "Checking the recording…";
     try {
       const query = new URLSearchParams({ language: $("voice-language").value, consent: "true" });
-      await api(`/api/voice?${query}`, {
+      const saved = await api(`/api/voice?${query}`, {
         method: "POST",
         headers: { "Content-Type": active.mimeType || "audio/webm" },
         body: new Blob(chunks, { type: active.mimeType }),
       });
-      setVoiceSaved(true);
+      setVoiceSaved(saved);
       message.className = "message ok";
-      message.textContent = "Saved for two hours. It is used when your words are translated into Hindi, Telugu or Tamil.";
+      message.textContent = savedMessage(saved);
     } catch (error) {
       message.textContent = error.message;
     }
@@ -361,7 +377,7 @@ $("voice-record").onclick = recordVoice;
 $("voice-remove").onclick = async () => {
   try {
     await api("/api/voice", { method: "DELETE" });
-    setVoiceSaved(false);
+    setVoiceSaved({ saved: false });
     $("voice-message").textContent = "Your voice sample was removed.";
   } catch (error) {
     $("voice-message").textContent = error.message;

@@ -106,6 +106,7 @@ function finished() {
 
 function handle(event) {
   if (event.type === "playback") return;
+  if (event.type === "voice_hint") return notice(event.message);
   if (event.type === "interim") return progress(`Hearing: …${event.text.slice(-80)}`);
   if (event.type === "processing") {
     pending += 1;

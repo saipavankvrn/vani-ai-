@@ -61,7 +61,7 @@
         </p>
       </form>
       <p id="signin-message" class="message" role="alert"></p>
-      <p class="fine">A college project. Speech and text are processed by Groq and Microsoft's voice service. Only text is saved, never your audio.</p>
+      <p class="fine">A college project. Speech and text are processed by Groq and Microsoft's voice service. Only text is saved, unless you choose to record your voice.</p>
     </div>
   </section>
 
@@ -79,7 +79,7 @@
         <div class="choices">
           <label><input type="radio" name="voice" value="female"><span>Female</span></label>
           <label><input type="radio" name="voice" value="male"><span>Male</span></label>
-          <label><input type="radio" name="voice" value="auto"><span>Detect from my voice</span></label>
+          <label><input type="radio" name="voice" value="auto"><span>Match my voice automatically</span></label>
         </div>
       </fieldset>
       <button class="button big" type="submit">Start calling</button>
@@ -205,7 +205,7 @@
             <div class="choices">
               <label><input type="radio" name="voice" value="female"><span>Female</span></label>
               <label><input type="radio" name="voice" value="male"><span>Male</span></label>
-              <label><input type="radio" name="voice" value="auto"><span>Detect from my voice</span></label>
+              <label><input type="radio" name="voice" value="auto"><span>Match my voice automatically</span></label>
             </div>
           </fieldset>
           <button class="button" type="submit">Save changes</button>
@@ -213,11 +213,11 @@
         </form>
 
         <div class="sheet" id="own-voice">
-          <h2>Use a copy of my voice <span id="voice-state" class="tag">Off</span></h2>
-          <p class="hint">Hindi, Telugu and Tamil translations can be spoken in a copy of your own voice. English stays in the male or female voice. The free service allows only a few sentences a day.</p>
+          <h2>My voice <span id="voice-state" class="tag">Off</span></h2>
+          <p class="hint">Record one sentence and it stays with your account until you remove it or record a new one. It gives your translations a matching male or female voice. Hindi, Telugu and Tamil can also be spoken in a copy of your voice, but the free copying service allows only a few sentences a day.</p>
           <label class="field">Read in<select id="voice-language"></select></label>
           <p id="voice-sample" class="passage"></p>
-          <label class="check"><input type="checkbox" id="voice-consent"><span>This is my own voice. Send this sample to Hugging Face to copy it.</span></label>
+          <label class="check"><input type="checkbox" id="voice-consent"><span>This is my own voice. Save it with my account and let Hugging Face copy it.</span></label>
           <div class="row">
             <button id="voice-record" type="button" class="button" disabled>Record the sentence</button>
             <button id="voice-remove" type="button" class="button quiet" hidden>Remove my voice</button>

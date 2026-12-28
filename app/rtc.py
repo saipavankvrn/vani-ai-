@@ -149,7 +149,7 @@ def ice_servers() -> list[dict]:
 
 class Participant:
     def __init__(self, send, pipeline: Pipeline, client_id: str, speak: str, hear: str,
-                 solo: bool, send_bytes=None, voice_pref: str = "female") -> None:
+                 solo: bool, send_bytes=None, voice_pref: str = "female", sample_gender: str = "") -> None:
         self._send = send
         self._send_bytes = send_bytes   # set only for socket (fallback) participants
         self.pipeline = pipeline
@@ -159,7 +159,11 @@ class Participant:
         self.solo = solo        # practice mode: you are your own listener
         self.room: "Room | None" = None
         self.voice_pref = voice_pref  # "male", "female" or "auto"
-        self.gender = "female" if voice_pref == "auto" else voice_pref
+        # "auto": the recorded voice decides; without one, listen to the live speech.
+        recorded = sample_gender if voice_pref == "auto" else ""
+        self.gender = recorded or ("female" if voice_pref == "auto" else voice_pref)
+        self.detect = voice_pref == "auto" and not recorded
+        self.hinted = False
         self._guesses: collections.deque = collections.deque(maxlen=5)
         self.turns: collections.deque = collections.deque(maxlen=4)   # for practice context
         self.hearing = False   # is a sentence being spoken right now?
@@ -258,7 +262,7 @@ class Participant:
         while len(self._pending) >= CHUNK_SAMPLES:
             chunk, self._pending = self._pending[:CHUNK_SAMPLES], self._pending[CHUNK_SAMPLES:]
             if self.browser_asr:
-                if float(np.sqrt(np.mean(chunk**2))) > 0.01:
+                if float(np.sqrt(np.mean(chunk**2))) > 0.004:
                     self.voiced.append(chunk)
             elif self.capturing:
                 utterance = self.endpointer.feed(chunk)
@@ -302,6 +306,10 @@ class Participant:
             return
         utterance = np.concatenate(self.voiced) if self.voiced else None
         self.voiced.clear()
+        if self.detect and utterance is None and not self._guesses and not self.hinted:
+            self.hinted = True  # this device sends no audio, so nothing to judge by
+            await self.send({"type": "voice_hint", "message": "Record your voice once on the You page, so "
+                             "your translations use a male or female voice that matches you."})
         await self.translate(utterance, text=text, confidence=confidence or None,
                              backup=backup.strip()[:config.MAX_TEXT_CHARS])
 
@@ -311,7 +319,7 @@ class Participant:
         if not listeners:
             await self.send({"type": "notice", "message": "The other person is not connected yet."})
             return
-        if self.voice_pref == "auto" and utterance is not None:
+        if self.detect and utterance is not None:
             await asyncio.to_thread(self._detect_gender, utterance)
         for listener in listeners:
             utterance_id = uuid.uuid4().hex[:12]

@@ -199,6 +199,9 @@ def voice_gender(audio: np.ndarray) -> str | None:
 
     Autocorrelation on 40 ms frames; adult male voices centre near 120 Hz, female near 210 Hz.
     """
+    peak = float(np.percentile(np.abs(audio), 99.5)) if len(audio) else 0.0
+    if peak > 0.003:  # level the volume, or a quiet microphone gives no answer
+        audio = audio * (0.5 / peak)
     rate, size = config.SAMPLE_RATE, config.SAMPLE_RATE // 25
     low, high = rate // 400, rate // 70  # lags for 400 Hz down to 70 Hz
     pitches = []

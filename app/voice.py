@@ -1,10 +1,10 @@
-"""Optional: speak Hindi, Telugu and Tamil translations in the user's own voice.
+"""The user's recorded voice: it sets a male or female voice, and can be copied.
 
 Uses AI4Bharat's IndicF5 through its free public demo on Hugging Face. This goes beyond the
 paper, which only uses gTTS. The free GPU allowance is small (a few requests a day), so every
 caller must be ready to fall back to the standard voice.
 
-The voice sample is kept in memory only, for two hours at most, and never written to the database.
+The sample is kept with the account until the user removes it or records a new one (app/store.py).
 """
 import difflib
 import io
@@ -19,38 +19,19 @@ import numpy as np
 
 from . import config, models
 
-# IndicF5 has no English. A sample in English was tried and leaked stray words into the output.
+# The sentence to read, in your own language.
 SAMPLES = {
+    "en": "The weather is very nice today. I like to walk in the garden in the evening.",
     "te": "ఈ రోజు వాతావరణం చాలా బాగుంది. సాయంత్రం తోటలో నడవడం నాకు ఇష్టం.",
     "hi": "आज मौसम बहुत अच्छा है। शाम को बगीचे में टहलना मुझे पसंद है।",
     "ta": "இன்று வானிலை மிகவும் நன்றாக உள்ளது. மாலையில் தோட்டத்தில் நடப்பது எனக்குப் பிடிக்கும்.",
 }
+# IndicF5 has no English. A sample in English was tried and leaked stray words into the output, so
+# an English recording only sets male or female.
+CLONE_LANGUAGES = ("te", "hi", "ta")
 RATE = 24_000
 MIN_SECONDS, MAX_SECONDS = 3, 12   # IndicF5 cuts longer samples, which breaks the transcript
 MAX_UPLOAD = 2_000_000
-TTL = 2 * 3600
-MAX_VOICES = 50
-
-_voices: dict[str, tuple[float, bytes, str]] = {}  # client id -> (saved at, WAV, its words)
-
-
-def get(client_id: str) -> tuple[bytes, str] | None:
-    entry = _voices.get(client_id)
-    if not entry or time.monotonic() - entry[0] > TTL:
-        _voices.pop(client_id, None)
-        return None
-    return entry[1], entry[2]
-
-
-def put(client_id: str, sample: bytes, words: str) -> None:
-    _voices.pop(client_id, None)
-    while len(_voices) >= MAX_VOICES:
-        _voices.pop(next(iter(_voices)))  # oldest first
-    _voices[client_id] = (time.monotonic(), sample, words)
-
-
-def remove(client_id: str) -> None:
-    _voices.pop(client_id, None)
 
 
 def _wav(pcm: np.ndarray) -> bytes:

@@ -163,6 +163,8 @@ function handle(event) {
   } else if (event.type === "clarify") {
     $("call-notice").textContent = "That last sentence was not clear, so it was not sent. Please say it again.";
     idle();
+  } else if (event.type === "voice_hint") {
+    $("call-notice").textContent = event.message;
   } else if (event.type === "interim") {
     setStatus(`Hearing: …${event.text.slice(-30)}`, false);
   } else if (event.type === "no_speech" || event.type === "idle" || event.type === "playback") {

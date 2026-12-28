@@ -49,6 +49,7 @@ class Pipeline:
         self.mt: models.Translator | None = None
         self.ready = asyncio.Event()
         self.error = ""
+        self.clone_after = 0.0  # no copying of voices before this time (the free allowance ran out)
         self._tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
@@ -177,14 +178,22 @@ class Pipeline:
         start = time.perf_counter()
         audio, warning, spoken_as = b"", job.warning, "standard"
         same = job.mode == "call" and job.source == job.target  # the listener hears the real voice
-        saved = voice.get(job.voice_id or job.client_id) if job.target in voice.SAMPLES else None
-        if saved and not same:
+        saved = None
+        if job.target in voice.CLONE_LANGUAGES and not same:
             try:
-                audio = await self._run("tts", voice.clone, job.translation, *saved)
-                spoken_as = "own"
-            except Exception as exc:
-                log.warning("Voice cloning failed: %s", exc)
-                warning = (f"{warning} Your own voice is not available right now (free daily limit "
+                saved = await asyncio.to_thread(self.store.voice, job.voice_id or job.client_id)
+            except Exception:
+                log.warning("Could not load the saved voice", exc_info=True)
+        if saved and saved["language"] in voice.CLONE_LANGUAGES:
+            if time.monotonic() >= self.clone_after:
+                try:
+                    audio = await self._run("tts", voice.clone, job.translation, saved["sample"], saved["words"])
+                    spoken_as = "own"
+                except Exception as exc:
+                    log.warning("Voice cloning failed: %s", exc)
+                    self.clone_after = time.monotonic() + 300  # do not make every sentence wait
+            if not audio:
+                warning = (f"{warning} The copied voice is not available right now (free daily limit "
                            "or busy service), so this is the standard voice.").strip()
         if not audio and not same:
             try:

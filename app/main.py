@@ -256,10 +256,15 @@ async def translate_text(body: TextRequest, request: Request, user: dict = Depen
     async def ignore(event):
         pass
 
+    gender = user["voice"]
+    if gender == "auto":
+        recorded = await _database(app.state.store.voice, user["id"])
+        gender = (recorded or {}).get("gender") or "female"
+
     done = await app.state.pipeline.submit(Job(
         source=body.source, target=body.target, text=body.text.strip(), emit=ignore,
         mode="text", client_id=user["id"], utterance_id=uuid.uuid4().hex[:12],
-        gender="male" if user["voice"] == "male" else "female",
+        gender=gender,
     ))
     result = await done
     if result["type"] == "error":
@@ -299,7 +304,7 @@ async def save_voice(request: Request, language: str, consent: bool = False,
     if not consent:
         raise HTTPException(400, "Tick the box to agree before recording your voice.")
     if language not in voice.SAMPLES:
-        raise HTTPException(400, "Read the sample in Hindi, Telugu or Tamil.")
+        raise HTTPException(400, "Read the sample in English, Hindi, Telugu or Tamil.")
     if not request.headers.get("content-type", "").startswith("audio/"):
         raise HTTPException(415, "Send an audio recording.")
     recording = bytearray()
@@ -314,18 +319,22 @@ async def save_voice(request: Request, language: str, consent: bool = False,
         raise HTTPException(400, str(exc))
     if not voice.matches(heard, voice.SAMPLES[language]):
         raise HTTPException(400, "That did not sound like the sentence shown. Read it again, clearly.")
-    voice.put(user["id"], sample, voice.SAMPLES[language])
-    return {"saved": True}
+    gender = await asyncio.to_thread(models.voice_gender, speech) or ""
+    await _database(app.state.store.save_voice, user["id"], sample, voice.SAMPLES[language], language, gender)
+    return {"saved": True, "gender": gender, "language": language}
 
 
 @app.get("/api/voice")
 async def has_voice(user: dict = Depends(current_user)):
-    return {"saved": voice.get(user["id"]) is not None}
+    recorded = await _database(app.state.store.voice, user["id"])
+    if not recorded:
+        return {"saved": False}
+    return {"saved": True, "gender": recorded["gender"], "language": recorded["language"]}
 
 
 @app.delete("/api/voice")
 async def forget_voice(user: dict = Depends(current_user)):
-    voice.remove(user["id"])
+    await _database(app.state.store.delete_voice, user["id"])
     return {"saved": False}
 
 
@@ -441,9 +450,10 @@ async def media_socket(ws: WebSocket):
                 if problem:
                     await send({"type": "error", "message": problem, "fatal": True})
                     continue
+                recorded = await _database(app.state.store.voice, user["id"])
                 me = Participant(send, app.state.pipeline, user["id"], speak, hear, mode == "solo",
                                  send_bytes=send_bytes if kind == "join" else None,
-                                 voice_pref=user["voice"])
+                                 voice_pref=user["voice"], sample_gender=(recorded or {}).get("gender", ""))
                 try:
                     answer = await me.answer(str(message.get("sdp", ""))) if me.pc else ""
                 except Exception:
