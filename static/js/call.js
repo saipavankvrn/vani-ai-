@@ -145,7 +145,7 @@ async function connect() {
   const hello = same
     ? `You both chose ${languageName(state.me.language)}, so you hear each other directly.`
     : `${current.peer.name} hears you in ${languageName(current.peer.language)}. You hear them in ${languageName(state.me.language)}.`;
-  $("captions").append(el("li", "hello", `${hello} Without headphones, your microphone pauses while a translation plays.`));
+  $("captions").append(el("li", "hello", `${hello} Say one full sentence, then pause. Headphones give the clearest sound.`));
 }
 
 function handle(event) {
@@ -159,7 +159,7 @@ function handle(event) {
   } else if (event.type === "clarify") {
     $("call-notice").textContent = `${event.message} (Heard “${event.heard}”.)`;
     idle();
-  } else if (event.type === "no_speech" || event.type === "idle") {
+  } else if (event.type === "no_speech" || event.type === "idle" || event.type === "echo") {
     idle();
   } else if (event.type === "notice" || event.type === "error") {
     $("call-notice").textContent = event.message;
@@ -253,7 +253,7 @@ function reset() {
   $("captions").replaceChildren();
   $("call-notice").textContent = "";
   $("call-timer").textContent = "";
-  for (const id of ["mute", "original", "headphones"]) $(id).setAttribute("aria-pressed", "false");
+  for (const id of ["mute", "original"]) $(id).setAttribute("aria-pressed", "false");
   $("original").disabled = false;
 }
 
@@ -313,12 +313,9 @@ $("mute").onclick = () => {
   send({ type: "mute", call_id: call.id, on: media.muted });
   idle();
 };
-for (const [id, apply] of [["original", (on) => { call.media.original.muted = !on; }],
-                           ["headphones", (on) => { call.media.headphones = on; call.media.applyMic(); }]]) {
-  $(id).onclick = () => {
-    if (!call?.media) return;
-    const on = $(id).getAttribute("aria-pressed") !== "true";
-    $(id).setAttribute("aria-pressed", String(on));
-    apply(on);
-  };
-}
+$("original").onclick = () => {
+  if (!call?.media) return;
+  const on = $("original").getAttribute("aria-pressed") !== "true";
+  $("original").setAttribute("aria-pressed", String(on));
+  call.media.original.muted = !on;
+};

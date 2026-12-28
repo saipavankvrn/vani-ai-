@@ -25,7 +25,7 @@ def _list(name: str, default: str) -> list[str]:
 
 
 GROQ_ASR_MODELS = _list("GROQ_ASR_MODELS", "whisper-large-v3,whisper-large-v3-turbo")
-GROQ_MT_MODELS = _list("GROQ_MT_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b")
+GROQ_MT_MODELS = _list("GROQ_MT_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b")
 BACKUP_MT_URL = "https://api.mymemory.translated.net/get"
 
 CONFIDENCE_THRESHOLD = 0.62   # Sec. III-D, Eq. 1
@@ -33,11 +33,11 @@ CHUNK_MS = 100                # Table II
 SAMPLE_RATE = 16_000          # Table II
 
 # End-of-utterance detection over the 100 ms chunks.
-END_SILENCE_MS = 700
+END_SILENCE_MS = 900
 PREROLL_MS = 300
 MIN_SPEECH_MS = 300
 MAX_UTTERANCE_MS = 20_000
-MIN_SPEECH_RMS = 0.008
+MIN_SPEECH_RMS = 0.004
 
 MAX_TEXT_CHARS = 2000
 # Optional "My voice": IndicF5's free public demo. A free Hugging Face token raises the daily limit.

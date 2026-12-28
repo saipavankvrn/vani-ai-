@@ -29,6 +29,8 @@ class Job:
     voice_id: str = ""                          # whose voice to use, if not client_id
     gender: str = "female"                      # the speaker's, so the translation matches
     utterance_id: str = ""
+    context: list = field(default_factory=list)  # earlier sentences: (who, text)
+    is_echo: Callable[[str], bool] | None = None  # did the microphone only hear our own playback?
     play: Callable[[bytes], None] | None = None          # translated WebRTC track
     clarify: Callable[[bytes, dict], Awaitable[None]] | None = None  # back to the speaker
     started: float = field(default_factory=time.perf_counter)
@@ -109,8 +111,18 @@ class Pipeline:
         start = time.perf_counter()
         job.text, job.confidence = await self._run("asr", self.asr.transcribe, job.audio, job.source)
         job.timings["asr_ms"] = _ms(start)
+        echo = bool(job.text and job.is_echo and job.is_echo(job.text))
+        if job.audio is not None:  # what happened to each sentence, never the words
+            outcome = ("nothing recognised" if not job.text else
+                       "echo of our playback" if echo else
+                       "asked to repeat" if job.confidence < config.CONFIDENCE_THRESHOLD else "translating")
+            log.info("sentence %s %s>%s %.1fs confidence=%.2f: %s", job.mode, job.source, job.target,
+                     len(job.audio) / config.SAMPLE_RATE, job.confidence or 0, outcome)
         if not job.text:
             await self._finish(job, {"type": "no_speech"})
+            return
+        if echo:
+            await self._finish(job, {"type": "echo"})
             return
         if job.confidence < config.CONFIDENCE_THRESHOLD:
             await self._clarify(job)
@@ -147,7 +159,8 @@ class Pipeline:
 
     async def _mt_stage(self, job: Job) -> None:
         start = time.perf_counter()
-        job.translation = await self._run("mt", self.mt.translate, job.text, job.source, job.target)
+        job.translation = await self._run("mt", self.mt.translate, job.text, job.source, job.target,
+                                          job.context, job.audio is not None)
         job.timings["mt_ms"] = _ms(start)
         if getattr(self.mt, "used_backup", False):
             job.warning = "Translated by the backup service, which is less accurate. Check the text."

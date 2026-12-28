@@ -18,11 +18,12 @@ export class Media {
     this.queue = []; // fallback: translated clips waiting to be played
     this.capturing = false;
     this.muted = false;
-    this.headphones = false;
-    this.speaking = false; // a translated voice is playing right now
-    this.voiceAt = 0;      // when you were last heard speaking
+    this.hold = false;     // keep translated clips back until the speaker has finished
     this.closed = false;
     this.translated.onended = () => { this.queue.shift(); this.playNext(); };
+    // The server is told when a translation is on the speaker, to recognise it in the microphone.
+    this.translated.onplaying = () => this.tellPlaying(true);
+    this.translated.onpause = () => this.tellPlaying(false); // also fires when a clip ends
   }
 
   static async open(options) {
@@ -109,7 +110,6 @@ export class Media {
       this.original.play().catch(() => {});
       this.translated.play().catch(() => {});
       await waitForWebRTC(pc);
-      this.watchTranslated(second.receiver.track);
     } else {
       await this.startSocketAudio();
     }
@@ -117,7 +117,6 @@ export class Media {
     this.analyser.fftSize = 512;
     this.context.createMediaStreamSource(this.stream).connect(this.analyser);
     this.applyMic();
-    this.listener = setInterval(() => { if (this.level() > 0.02) this.voiceAt = performance.now(); }, 100);
     this.ready = true;
   }
 
@@ -129,49 +128,29 @@ export class Media {
     this.onEvent(message);
   }
 
-  // Without headphones, playing pauses your microphone, so wait for you to finish your sentence
-  // (but never more than a few seconds).
-  playNext(since = performance.now()) {
-    const now = performance.now();
-    if (this.queue.length && !this.headphones && now - this.voiceAt < 900 && now - since < 6000) {
-      this.waiting = setTimeout(() => this.playNext(since), 200);
-      return;
-    }
-    this.setSpeaking(this.queue.length > 0);
-    if (!this.queue.length) return;
+  playNext() {
+    if (this.hold || !this.queue.length) return;
     this.translated.src = this.queue[0];
     this.translated.play().catch(() => {
       this.queue.length = 0;
-      this.setSpeaking(false);
       this.onEvent({ type: "notice", message: "Your browser blocked the sound. Tap the screen, then carry on." });
     });
   }
 
-  // On the WebRTC path the translated voice is a live track, so listen for when it is speaking.
-  watchTranslated(track) {
-    const analyser = this.context.createAnalyser();
-    analyser.fftSize = 512;
-    this.context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
-    const samples = new Float32Array(analyser.fftSize);
-    let quietSince = 0;
-    this.watcher = setInterval(() => {
-      analyser.getFloatTimeDomainData(samples);
-      const loud = samples.some((s) => Math.abs(s) > 0.02);
-      if (loud) quietSince = 0;
-      else quietSince ||= performance.now();
-      const speaking = loud || (this.speaking && performance.now() - quietSince < 600);
-      if (speaking !== this.speaking) this.setSpeaking(speaking);
-    }, 100);
-  }
-
-  // Without headphones the microphone would hear the translation and translate it back.
-  setSpeaking(on) {
-    this.speaking = on;
-    this.applyMic();
-  }
-
+  // The microphone stays open while translations play, so neither person is cut off. The browser
+  // cancels the echo, and the server drops any sentence that is only our own playback.
   applyMic() {
-    if (this.mic) this.mic.enabled = this.capturing && !this.muted && (this.headphones || !this.speaking);
+    if (this.mic) this.mic.enabled = this.capturing && !this.muted;
+  }
+
+  tellPlaying(on) {
+    // With WebRTC the server sends the voice itself, so it already knows.
+    if (!this.pc && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "playing", on }));
+  }
+
+  release() {
+    this.hold = false;
+    if (this.translated.paused) this.playNext();
   }
 
   setCapturing(on) {
@@ -217,9 +196,6 @@ export class Media {
 
   close({ keepStream = false } = {}) {
     this.closed = true;
-    clearInterval(this.watcher);
-    clearInterval(this.listener);
-    clearTimeout(this.waiting);
     this.queue.length = 0;
     this.translated.onended = null;
     this.translated.pause();

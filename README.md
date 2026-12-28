@@ -15,8 +15,8 @@ sign-in emails all come from free hosted services.
 3. Share your 8-digit ID, or type someone's ID and press **Call**. They need to have Vaani open.
 4. Talk, and pause after each sentence. Both sides see captions in both languages.
 
-Headphones are best. Without them your microphone pauses while a translation plays, so the
-translation is not heard and translated back.
+Headphones give the clearest sound. Both microphones stay open while translations play; the
+browser cancels the echo and the server drops any sentence that is only your own playback.
 
 **Translate** lets you try it alone by speaking or typing, **History** keeps what you heard with a
 1 to 5 rating, and **You** changes your name, language and voice.
@@ -80,10 +80,19 @@ minutes of GPU time a day without an account and 5 with a free one (`HF_TOKEN`):
 
 ## Free-plan limits
 
-Groq's free plan is small (about 10 requests a minute and 100 a day per model; check your
-account's limits page). The app moves to a second model when one runs out, and translation then
-falls back to MyMemory (about 5,000 characters a day). So expect roughly 200 spoken sentences a day. Each browser
-address is also limited to 20 requests a minute (`RATE_LIMIT_PER_MINUTE`).
+Check your account's limits page at Groq. A new free account can be as low as **100 requests a day
+per model**. Each spoken sentence is one recognition request (two Whisper models, so about 200 a
+day) and one translation request (three language models, about 300 a day), after which
+translation falls back to MyMemory (about 5,000 characters a day). The limits refill gradually over
+24 hours. Do not spend them on testing just before a demonstration. Each browser address is also
+limited to 20 requests a minute (`RATE_LIMIT_PER_MINUTE`).
+
+## Accuracy
+
+Measured on 8 real recordings per language from FLEURS (characters Whisper large-v3 got wrong):
+English 1%, Hindi 13%, Tamil 13%, **Telugu 32%**. Translation is told that it is reading imperfect
+speech recognition, which recovers some but not all of the meaning. Speak one full sentence, close
+to the microphone, then pause. This is a small sample, not a benchmark.
 
 Sign-in emails come from Neon Auth's shared sender (`auth@mail.myneon.app`), which is meant for
 testing and small projects and is rate-limited. Check the spam folder.

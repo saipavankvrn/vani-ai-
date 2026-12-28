@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import time
 
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app import auth, config, main, models, voice
 from app.pipeline import Job, Pipeline
-from app.rtc import Endpointer, OutgoingAudio
+from app.rtc import Endpointer, OutgoingAudio, Participant, Room
 from app.store import Store
 
 CHUNK = config.SAMPLE_RATE // 10
@@ -53,8 +54,8 @@ def test_speech_followed_by_pause_produces_one_utterance():
     assert feed(ep, LOUD, 10) == []
     utterances = feed(ep, QUIET, 10)
     assert len(utterances) == 1
-    # 3 pre-roll + 10 speech + 7 closing silence
-    assert len(utterances[0]) == 20 * CHUNK
+    # 3 pre-roll + 10 speech + 9 closing silence
+    assert len(utterances[0]) == 22 * CHUNK
 
 
 def test_a_click_is_ignored():
@@ -130,7 +131,7 @@ class FakeASR:
 
 
 class FakeMT:
-    def translate(self, text, source, target):
+    def translate(self, text, source, target, context=None, spoken=False):
         return f"[{target}] {text}"
 
 
@@ -374,11 +375,11 @@ def answer(text, finish="stop"):
 def test_quota_exhaustion_moves_to_the_next_model(monkeypatch):
     used = fake_groq(monkeypatch, [Reply(429), answer("नमस्ते")])
     assert models.Translator().translate("hello", "en", "hi") == "नमस्ते"
-    assert used == config.GROQ_MT_MODELS
+    assert used == config.GROQ_MT_MODELS[:2]
 
 
 @pytest.mark.parametrize("replies", [
-    [Reply(429), Reply(429)], [Reply(401)], [answer("cut", "length")], [answer("")],
+    [Reply(429), Reply(429), Reply(429)], [Reply(401)], [answer("cut", "length")], [answer("")],
 ])
 def test_translation_falls_back_to_the_backup(monkeypatch, replies):
     fake_groq(monkeypatch, replies)
@@ -407,7 +408,7 @@ def test_wav_is_16khz_mono():
 
 
 def test_backup_quota_message_is_not_shown_as_a_translation(monkeypatch):
-    fake_groq(monkeypatch, [Reply(429), Reply(429)])
+    fake_groq(monkeypatch, [Reply(429), Reply(429), Reply(429)])
     warning = Reply(200, {"responseStatus": 429, "responseData": {"translatedText": "QUOTA"}})
     warning.raise_for_status = lambda: None
     monkeypatch.setattr(models.httpx, "get", lambda *a, **k: warning)
@@ -697,3 +698,114 @@ def test_clone_follows_the_service_protocol(monkeypatch):
                         lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
     assert len(models.decode_audio(voice.clone("text", wav, "words"), 16000)) > 16000
     assert seen == ["/upload", "/call/synthesize_speech", "/call/synthesize_speech/abc", "/file=/tmp/out.wav"]
+
+
+# ---------- noisy rooms, echo and context ----------
+
+def run_endpointer(chunks):
+    e, found = Endpointer(), []
+    for chunk in chunks:
+        utterance = e.feed(chunk)
+        if utterance is not None:
+            found.append(len(utterance) / config.SAMPLE_RATE)
+    return found
+
+
+@pytest.mark.parametrize("noise_level", [0.0, 0.006, 0.012, 0.02])
+def test_sentences_still_end_in_a_noisy_room(noise_level):
+    rng = np.random.default_rng(3)
+
+    def noise():
+        return rng.normal(0, noise_level, CHUNK).astype(np.float32)
+
+    quiet, talk = [noise() for _ in range(30)], [noise() + LOUD for _ in range(20)]
+    found = run_endpointer(quiet + talk + quiet + talk + quiet)
+    assert len(found) == 2 and all(length < 4 for length in found)
+
+
+def test_noise_that_starts_later_is_not_one_endless_sentence():
+    rng = np.random.default_rng(4)
+    hum = [rng.normal(0, 0.012, CHUNK).astype(np.float32) for _ in range(150)]
+    found = run_endpointer([QUIET] * 20 + hum)
+    assert all(length < 9 for length in found) and len(found) <= 1
+
+
+def participant(**kw):
+    async def nothing(*args):
+        pass
+
+    return Participant(nothing, None, CLIENT, "en", "hi", False, send_bytes=nothing, **kw)
+
+
+def test_hearing_our_own_playback_is_recognised_as_echo():
+    async def run():
+        me = participant()
+        me.heard.append((time.monotonic(), "letsmeetatthelibrarytomorrow"))
+        assert me.is_echo("Let's meet at the library tomorrow.")
+        assert me.is_echo("meet at the library tomorrow")
+        assert not me.is_echo("No, I cannot come on Friday evening.")
+        assert not me.is_echo("Yes, okay")  # short replies are never dropped
+        me.heard[0] = (time.monotonic() - 60, me.heard[0][1])
+        assert not me.is_echo("Let's meet at the library tomorrow.")
+
+    asyncio.run(run())
+
+
+def test_an_echoed_sentence_is_not_translated_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "Translator", FakeMT)
+    monkeypatch.setattr(models, "SpeechRecognizer", lambda: FakeASR(0.9))
+
+    async def run():
+        pipeline = Pipeline(Store(url="", sqlite_path=tmp_path / "e.db"))
+        await pipeline.start()
+        events = []
+
+        async def emit(event):
+            events.append(event["type"])
+
+        done = await pipeline.submit(Job(source="en", target="ta", emit=emit, audio=LOUD,
+                                         is_echo=lambda text: True, utterance_id="u"))
+        await asyncio.wait_for(done, 5)
+        await pipeline.stop()
+        assert events == ["echo"]
+
+    asyncio.run(run())
+
+
+def test_the_translator_is_told_it_is_noisy_speech_and_given_context(monkeypatch):
+    sent = []
+    monkeypatch.setattr(config, "GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(models.httpx, "post",
+                        lambda url, **kw: sent.append(kw["json"]["messages"]) or answer("ok"))
+    models.Translator().translate("hello", "te", "hi", [("other person", "are you coming?")], True)
+    system, user = sent[0][0]["content"], sent[0][1]["content"]
+    assert "speech recognition" in system and "are you coming?" in user and "<text>hello</text>" in user
+    models.Translator().translate("typed", "en", "hi")
+    assert "speech recognition" not in sent[1][0]["content"] and sent[1][1]["content"] == "<text>typed</text>"
+
+
+@pytest.mark.parametrize("playing, checked", [(False, False), (True, True)])
+def test_only_speech_over_our_own_playback_can_be_dropped_as_echo(playing, checked):
+    async def run():
+        jobs = []
+
+        class Recorder:
+            async def submit(self, job):
+                jobs.append(job)
+
+        async def nothing(*args):
+            pass
+
+        room = Room()
+        me, other = (Participant(nothing, Recorder(), CLIENT, "en", "en", False, send_bytes=nothing)
+                     for _ in range(2))
+        for person in (me, other):
+            person.room = room
+            room.members.append(person)
+        me.set_playing(playing)
+        await me.set_capturing(True)
+        for chunk in [LOUD] * 10 + [QUIET] * 10:
+            await me.receive_audio((chunk * 32767).astype("<i2").tobytes())
+        assert [job.is_echo is not None for job in jobs] == [checked]
+
+    asyncio.run(run())
